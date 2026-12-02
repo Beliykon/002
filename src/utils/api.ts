@@ -1,3 +1,20 @@
+import {
+  runLocalAnalyze,
+  runLocalBatchReanimate,
+  runLocalCheckDraft,
+  runLocalObjection,
+  runLocalSimulateTurn,
+  runLocalTeamSummary,
+} from './localReanimatorEngine';
+import type {
+  AnalyzeRequest,
+  BatchReanimateRequest,
+  DraftCheckRequest,
+  ObjectionReplyRequest,
+  SimulatorTurnRequest,
+  TeamSummaryRequest,
+} from '../types/reanimator';
+
 function normalizeApiBase(rawBase: string): string {
   const trimmed = rawBase.trim().replace(/\/+$/, '');
   if (!trimmed) return '';
@@ -17,11 +34,36 @@ export function getApiUrl(path: string): string {
   return `${base}${normalizedPath}`;
 }
 
+function handleStaticFallback<TRes>(path: string, payload: unknown): TRes | null {
+  switch (path) {
+    case '/api/analyze':
+      return runLocalAnalyze(payload as AnalyzeRequest) as TRes;
+    case '/api/objection':
+      return runLocalObjection(payload as ObjectionReplyRequest) as TRes;
+    case '/api/check-draft':
+      return runLocalCheckDraft(payload as DraftCheckRequest) as TRes;
+    case '/api/batch-reanimate':
+      return runLocalBatchReanimate(payload as BatchReanimateRequest) as TRes;
+    case '/api/simulate-turn':
+      return runLocalSimulateTurn(payload as SimulatorTurnRequest) as TRes;
+    case '/api/team-summary':
+      return runLocalTeamSummary(payload as TeamSummaryRequest) as TRes;
+    case '/api/extract-chat':
+    case '/api/transcribe-audio':
+      throw new Error(
+        'Распознавание скриншотов и голосовых доступно при подключённом сервере. Вставьте текст переписки вручную — разбор сработает сразу.'
+      );
+    default:
+      return null;
+  }
+}
+
 export async function postApi<TRes>(path: string, payload: unknown): Promise<TRes> {
   if (isStaticHostingWithoutBackend()) {
-    throw new Error(
-      'На GitHub Pages размещён только статический интерфейс без серверной части. Чтобы работали AI-разбор и тренажёр, разверните сервер (server.ts) и укажите его URL в переменной репозитория VITE_API_BASE_URL.'
-    );
+    const localResult = handleStaticFallback<TRes>(path, payload);
+    if (localResult !== null) {
+      return localResult;
+    }
   }
 
   let response: Response;
@@ -33,7 +75,7 @@ export async function postApi<TRes>(path: string, payload: unknown): Promise<TRe
     });
   } catch {
     throw new Error(
-      'Не удалось подключиться к серверу API. Проверьте интернет-соединение и адрес сервера (VITE_API_BASE_URL).'
+      'Не удалось подключиться к серверу API. Проверьте интернет-соединение и адрес сервера.'
     );
   }
 
@@ -43,9 +85,13 @@ export async function postApi<TRes>(path: string, payload: unknown): Promise<TRe
   try {
     parsed = JSON.parse(rawText) as TRes & { error?: string };
   } catch {
-    throw new Error(
-      'Сервер API вернул некорректный ответ вместо данных. Проверьте, что backend запущен и переменная VITE_API_BASE_URL указывает на него.'
-    );
+    if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
+      const localResult = handleStaticFallback<TRes>(path, payload);
+      if (localResult !== null) {
+        return localResult;
+      }
+    }
+    throw new Error('Сервер вернул некорректный ответ. Попробуйте повторить запрос.');
   }
 
   if (!response.ok) {
