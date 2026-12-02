@@ -45,6 +45,8 @@ function isTransientError(err: unknown): boolean {
     msg.includes('503') ||
     msg.includes('UNAVAILABLE') ||
     msg.includes('high demand') ||
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
     msg.includes('500') ||
     msg.includes('INTERNAL') ||
     msg.includes('ECONNRESET') ||
@@ -272,12 +274,19 @@ async function startServer() {
   app.use(express.json({ limit: '16mb' }));
 
   app.use((req, res, next) => {
-    const allowedOrigin = process.env.ALLOWED_ORIGIN?.trim();
-    const requestOrigin = req.headers.origin;
-    if (allowedOrigin && requestOrigin === allowedOrigin) {
-      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-    } else if (!allowedOrigin && requestOrigin && requestOrigin.endsWith('.github.io')) {
+    const allowedRaw = process.env.ALLOWED_ORIGIN?.trim() ?? '';
+    const allowedOrigins = allowedRaw
+      .split(',')
+      .map((item) => item.trim().replace(/\/+$/, ''))
+      .filter(Boolean);
+    const requestOrigin = req.headers.origin?.replace(/\/+$/, '');
+
+    if (requestOrigin && allowedOrigins.includes(requestOrigin)) {
       res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+      res.setHeader('Vary', 'Origin');
+    } else if (allowedOrigins.length === 0 && requestOrigin && requestOrigin.endsWith('.github.io')) {
+      res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+      res.setHeader('Vary', 'Origin');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
@@ -286,6 +295,10 @@ async function startServer() {
       return;
     }
     next();
+  });
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true });
   });
 
   // 1. Основной анализ переписки

@@ -107,6 +107,8 @@ export function SimulatorView({ segment, channel, crm }: SimulatorViewProps) {
       setRopFeedback(data.ropFeedback);
       setScore((prev) => Math.max(0, Math.min(100, prev + data.scoreDelta)));
     } catch (err) {
+      setMessages(messages);
+      setInput((current) => (current ? current : text));
       setError(err instanceof Error ? err.message : 'Ошибка соединения.');
     } finally {
       setIsLoading(false);
