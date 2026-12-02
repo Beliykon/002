@@ -19,6 +19,7 @@ interface SimulatorViewProps {
 interface ScenarioConfig {
   id: string;
   label: string;
+  profile: string;
   initialHistory: SimulatorMessage[];
 }
 
@@ -26,6 +27,7 @@ const SIMULATOR_SCENARIOS: ScenarioConfig[] = [
   {
     id: 'price_shock',
     label: 'После цены в лоб (4 дня тишины)',
+    profile: 'Собственник бизнеса · обжёгся на прошлых подрядчиках, считает маржу и не терпит дожима.',
     initialHistory: [
       { role: 'client', text: 'Добрый день, подскажите стоимость настройки и сопровождения под ключ?' },
       { role: 'manager', text: 'Здравствуйте! От 120 000 рублей в месяц. Когда удобно стартовать?' },
@@ -35,6 +37,7 @@ const SIMULATOR_SCENARIOS: ScenarioConfig[] = [
   {
     id: 'kp_ghost',
     label: 'Молчит 9 дней после КП в Битрикс24',
+    profile: 'Коммерческий директор · перегружен текучкой и боится, что менеджеры саботируют внедрение.',
     initialHistory: [
       { role: 'manager', text: 'Добрый день! Направил коммерческое предложение в чат, ознакомьтесь пожалуйста.' },
       { role: 'client', text: 'Ок, передал руководителю, посмотрим на неделе.' },
@@ -43,6 +46,7 @@ const SIMULATOR_SCENARIOS: ScenarioConfig[] = [
   {
     id: 'competitor',
     label: 'Сравнивает с подрядчиком подешевле',
+    profile: 'Владелец компании · смотрит на окупаемость с первой недели и ищет скрытые риски.',
     initialHistory: [
       { role: 'client', text: 'У вас дороже на 30%, чем нам сейчас предлагают другие ребята.' },
       { role: 'manager', text: 'Ну у нас качество лучше и подход индивидуальный!' },
@@ -58,7 +62,7 @@ export function SimulatorView({ segment, channel, crm }: SimulatorViewProps) {
   const [input, setInput] = useState('');
   const [status, setStatus] = useState<'active' | 'warm' | 'ghosted'>('active');
   const [ropFeedback, setRopFeedback] = useState<string>(
-    'Клиент молчит уже несколько дней. Напишите первое реанимирующее сообщение без дожима и стоп-слов.'
+    'Перед вами занятой предприниматель. Не давите, не зовите сразу на созвон и снимите его риски по деньгам и времени команды за 2–3 живых сообщения.'
   );
   const [score, setScore] = useState<number>(50);
   const [isLoading, setIsLoading] = useState(false);
@@ -72,7 +76,7 @@ export function SimulatorView({ segment, channel, crm }: SimulatorViewProps) {
     setScore(50);
     setError(null);
     setRopFeedback(
-      'Клиент ушел в тишину. Верните его в диалог за 1-2 коротких, человечных сообщения.'
+      'Перед вами занятой предприниматель. Проведите диалог за 2–3 шага: без давления и шаблонов, с опорой на его деньги, время и нагрузку команды.'
     );
   };
 
@@ -158,6 +162,9 @@ export function SimulatorView({ segment, channel, crm }: SimulatorViewProps) {
               </button>
             ))}
           </div>
+          <p className="text-xs text-slate-500 leading-relaxed pt-1">
+            {(SIMULATOR_SCENARIOS.find((s) => s.id === scenarioId) ?? SIMULATOR_SCENARIOS[0]).profile}
+          </p>
         </div>
 
         <div className="pt-3 border-t border-slate-100 space-y-2">
@@ -230,7 +237,7 @@ export function SimulatorView({ segment, channel, crm }: SimulatorViewProps) {
           {isLoading ? (
             <div className="flex items-center gap-2 text-xs text-slate-500">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              Клиент читает сообщение...
+              Предприниматель читает и обдумывает ответ...
             </div>
           ) : null}
 

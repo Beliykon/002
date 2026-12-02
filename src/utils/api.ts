@@ -58,10 +58,15 @@ function handleStaticFallback<TRes>(path: string, payload: unknown): TRes | null
   }
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function postApi<TRes>(path: string, payload: unknown): Promise<TRes> {
   if (isStaticHostingWithoutBackend()) {
     const localResult = handleStaticFallback<TRes>(path, payload);
     if (localResult !== null) {
+      await sleep(path === '/api/simulate-turn' ? 1600 : 1200);
       return localResult;
     }
   }
