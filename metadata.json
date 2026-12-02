@@ -1,0 +1,6 @@
+{
+  "name": "Реаниматор Сделок — Разбор и возврат зависших лидов",
+  "description": "Рабочее место руководителя отдела продаж для диагностики зависших переписок в WhatsApp и Telegram и генерации мягких сценариев возврата клиентов.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

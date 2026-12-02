@@ -1,0 +1,482 @@
+import { useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  ImagePlus,
+  Loader2,
+  Mic,
+  Sparkles,
+} from 'lucide-react';
+import { detectStopPhrases } from '../data/presets';
+import type {
+  CrmSystem,
+  MessengerChannel,
+  SalesSegment,
+  SilenceBucket,
+} from '../types/reanimator';
+
+interface ChatInputPanelProps {
+  segment: SalesSegment;
+  onSegmentChange: (segment: SalesSegment) => void;
+  channel: MessengerChannel;
+  onChannelChange: (channel: MessengerChannel) => void;
+  crm: CrmSystem;
+  onCrmChange: (crm: CrmSystem) => void;
+  silenceBucket: SilenceBucket;
+  onSilenceBucketChange: (bucket: SilenceBucket) => void;
+  chatText: string;
+  onChatTextChange: (value: string) => void;
+  companyAdvantage: string;
+  onCompanyAdvantageChange: (value: string) => void;
+  onInsertDemoChat: () => void;
+  onAnalyze: () => void;
+  isLoading: boolean;
+}
+
+const SILENCE_BUCKETS: SilenceBucket[] = ['1-2 дня', '3-7 дней', 'Более недели'];
+
+const CHANNELS: Array<{ id: MessengerChannel; label: string }> = [
+  { id: 'wazzup', label: 'Wazzup' },
+  { id: 'telegram', label: 'Telegram' },
+  { id: 'max', label: 'MAX' },
+];
+
+const CRMS: Array<{ id: CrmSystem; label: string }> = [
+  { id: 'amocrm', label: 'amoCRM' },
+  { id: 'bitrix24', label: 'Битрикс24' },
+];
+
+export function ChatInputPanel({
+  segment,
+  onSegmentChange,
+  channel,
+  onChannelChange,
+  crm,
+  onCrmChange,
+  silenceBucket,
+  onSilenceBucketChange,
+  chatText,
+  onChatTextChange,
+  companyAdvantage,
+  onCompanyAdvantageChange,
+  onInsertDemoChat,
+  onAnalyze,
+  isLoading,
+}: ChatInputPanelProps) {
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
+
+  const [isExtractingImage, setIsExtractingImage] = useState(false);
+  const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [showAdvantage, setShowAdvantage] = useState(() => companyAdvantage.trim().length > 0);
+
+  const detectedStopPhrases = detectStopPhrases(chatText);
+  const isMediaBusy = isExtractingImage || isTranscribingAudio;
+  const canSubmit = chatText.trim().length >= 15 && !isLoading && !isMediaBusy;
+
+  const readBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result ?? '');
+        resolve(res.split(',')[1] ?? '');
+      };
+      reader.onerror = () => reject(new Error('Не удалось прочитать файл.'));
+      reader.readAsDataURL(file);
+    });
+
+  const processImageFile = async (file: File) => {
+    const allowed = ['image/png', 'image/jpeg', 'image/webp'];
+    if (!allowed.includes(file.type)) {
+      setMediaError('Поддерживаются изображения PNG, JPG или WEBP.');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setMediaError('Изображение слишком большое (максимум 8 МБ).');
+      return;
+    }
+
+    setIsExtractingImage(true);
+    setMediaError(null);
+
+    try {
+      const base64 = await readBase64(file);
+      const response = await fetch('/api/extract-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: base64, mimeType: file.type }),
+      });
+
+      const data = (await response.json()) as { chatText?: string; error?: string };
+      if (!response.ok || !data.chatText) {
+        throw new Error(data.error ?? 'Не удалось распознать переписку со скриншота.');
+      }
+
+      onChatTextChange(data.chatText);
+    } catch (err) {
+      setMediaError(err instanceof Error ? err.message : 'Ошибка распознавания скриншота.');
+    } finally {
+      setIsExtractingImage(false);
+    }
+  };
+
+  const processAudioFile = async (file: File) => {
+    const allowed = [
+      'audio/ogg',
+      'audio/mpeg',
+      'audio/mp3',
+      'audio/wav',
+      'audio/webm',
+      'audio/mp4',
+      'audio/x-m4a',
+      'audio/aac',
+    ];
+    const rawMime = (file.type || '').split(';')[0].trim().toLowerCase();
+    const mappedMime =
+      rawMime === 'application/ogg'
+        ? 'audio/ogg'
+        : rawMime === 'audio/x-wav'
+          ? 'audio/wav'
+          : rawMime;
+
+    const mime =
+      mappedMime ||
+      (file.name.endsWith('.ogg') || file.name.endsWith('.opus')
+        ? 'audio/ogg'
+        : file.name.endsWith('.mp3')
+          ? 'audio/mp3'
+          : file.name.endsWith('.m4a')
+            ? 'audio/x-m4a'
+            : 'audio/wav');
+
+    if (!allowed.includes(mime)) {
+      setMediaError('Поддерживаются голосовые файлы OGG, MP3, WAV, M4A или WEBM.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setMediaError('Аудиофайл слишком большой (максимум 10 МБ).');
+      return;
+    }
+
+    setIsTranscribingAudio(true);
+    setMediaError(null);
+
+    try {
+      const base64 = await readBase64(file);
+      const response = await fetch('/api/transcribe-audio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ audioBase64: base64, mimeType: mime }),
+      });
+
+      const data = (await response.json()) as { transcript?: string; error?: string };
+      if (!response.ok || !data.transcript) {
+        throw new Error(data.error ?? 'Не удалось расшифровать голосовое сообщение.');
+      }
+
+      const prefix = chatText.trim() ? `${chatText.trim()}\n` : '';
+      onChatTextChange(`${prefix}Клиент (голосовое): ${data.transcript}`);
+    } catch (err) {
+      setMediaError(err instanceof Error ? err.message : 'Ошибка расшифровки аудио.');
+    } finally {
+      setIsTranscribingAudio(false);
+    }
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          void processImageFile(file);
+          return;
+        }
+      }
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    if (file.type.startsWith('image/')) {
+      void processImageFile(file);
+    } else if (
+      file.type.startsWith('audio/') ||
+      file.name.endsWith('.ogg') ||
+      file.name.endsWith('.opus')
+    ) {
+      void processAudioFile(file);
+    }
+  };
+
+  return (
+    <section
+      aria-label="Ввод данных переписки"
+      className="bg-white border border-slate-200 rounded-xl shadow-2xs p-5 sm:p-6 space-y-5"
+    >
+      <div>
+        <span className="block text-xs font-semibold text-slate-600 mb-2">
+          1. Сегмент продаж
+        </span>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1 bg-slate-100 rounded-full">
+          <button
+            type="button"
+            onClick={() => onSegmentChange('b2c')}
+            className={`px-4 py-2 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 ${
+              segment === 'b2c'
+                ? 'bg-blue-700 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            B2C: Быстрые продажи / Услуги
+          </button>
+          <button
+            type="button"
+            onClick={() => onSegmentChange('b2b')}
+            className={`px-4 py-2 text-xs font-semibold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 ${
+              segment === 'b2b'
+                ? 'bg-blue-700 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            B2B: Сложные сделки / Чек от 100к
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+        <div className="sm:col-span-7">
+          <span className="block text-xs font-semibold text-slate-600 mb-1.5">
+            Мессенджер
+          </span>
+          <div className="grid grid-cols-3 p-1 bg-slate-100 rounded-lg">
+            {CHANNELS.map((ch) => (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => onChannelChange(ch.id)}
+                className={`py-1.5 px-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  channel === ch.id
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {ch.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="sm:col-span-5">
+          <span className="block text-xs font-semibold text-slate-600 mb-1.5">CRM</span>
+          <div className="grid grid-cols-2 p-1 bg-slate-100 rounded-lg">
+            {CRMS.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => onCrmChange(c.id)}
+                className={`py-1.5 px-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  crm === c.id
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <label
+            htmlFor="chat-transcript-textarea"
+            className="text-xs font-semibold text-slate-600"
+          >
+            2. Переписка, скриншот или голосовое
+          </label>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void processImageFile(file);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={audioInputRef}
+              type="file"
+              accept="audio/*,.ogg,.opus,.mp3,.wav,.m4a"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void processAudioFile(file);
+                e.target.value = '';
+              }}
+            />
+
+            <button
+              type="button"
+              disabled={isMediaBusy}
+              onClick={() => imageInputRef.current?.click()}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              {isExtractingImage ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Скан...
+                </>
+              ) : (
+                <>
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  Скриншот
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={isMediaBusy}
+              onClick={() => audioInputRef.current?.click()}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              {isTranscribingAudio ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Расшифровка...
+                </>
+              ) : (
+                <>
+                  <Mic className="w-3.5 h-3.5" />
+                  Голосовое
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onInsertDemoChat}
+              className="text-xs font-semibold text-blue-700 hover:text-blue-800 hover:underline transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Вставить демо-чат
+            </button>
+          </div>
+        </div>
+
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
+          className={`relative rounded-xl transition-colors ${
+            isDragging ? 'ring-2 ring-blue-700 bg-blue-50/40' : ''
+          }`}
+        >
+          <textarea
+            id="chat-transcript-textarea"
+            value={chatText}
+            onChange={(e) => onChatTextChange(e.target.value)}
+            onPaste={handlePaste}
+            placeholder={
+              segment === 'b2b'
+                ? 'Вставьте переписку из Wazzup / Telegram / MAX, скриншот (Ctrl+V) или перетащите голосовое сообщение клиента...'
+                : 'Вставьте переписку из Wazzup / Telegram / MAX, скриншот (Ctrl+V) или загрузите голосовое...'
+            }
+            className="w-full min-h-[210px] p-3.5 text-sm leading-relaxed text-slate-900 bg-slate-50/50 border border-slate-200 rounded-xl resize-y focus:outline-none focus:ring-2 focus:ring-blue-700 focus:border-blue-700 focus:bg-white transition-colors"
+          />
+        </div>
+
+        {mediaError ? <p className="mt-2 text-xs text-red-700">{mediaError}</p> : null}
+
+        {detectedStopPhrases.length > 0 ? (
+          <div className="mt-2.5 p-3 rounded-lg border border-amber-200 bg-amber-50/70 flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <p className="text-xs text-amber-950 leading-relaxed">
+              В переписке найдены стоп-слова ({detectedStopPhrases.map((r) => r.phrase).join(', ')}).
+              Мы уберем их из новых вариантов ответа.
+            </p>
+          </div>
+        ) : null}
+      </div>
+
+      <div>
+        <span className="block text-xs font-semibold text-slate-600 mb-2">
+          3. Сколько дней молчит клиент
+        </span>
+        <div className="grid grid-cols-3 gap-2">
+          {SILENCE_BUCKETS.map((bucket) => (
+            <button
+              key={bucket}
+              type="button"
+              onClick={() => onSilenceBucketChange(bucket)}
+              className={`py-2 px-3 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 ${
+                silenceBucket === bucket
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+              }`}
+            >
+              {bucket}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="border-t border-slate-100 pt-3">
+        <button
+          type="button"
+          onClick={() => setShowAdvantage((v) => !v)}
+          className="w-full flex items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900 py-1 cursor-pointer"
+        >
+          <span>
+            Козырь компании для Варианта 1
+            {companyAdvantage.trim() ? ' (настроен)' : ' (необязательно)'}
+          </span>
+          {showAdvantage ? (
+            <ChevronUp className="w-4 h-4 text-slate-400" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-slate-400" />
+          )}
+        </button>
+
+        {showAdvantage ? (
+          <div className="mt-2">
+            <input
+              type="text"
+              maxLength={240}
+              value={companyAdvantage}
+              onChange={(e) => onCompanyAdvantageChange(e.target.value)}
+              placeholder="Например: бесплатный тест-аудит, рассрочка 0% или кейс +34% к заявкам"
+              className="w-full px-3 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700 focus:bg-white"
+            />
+          </div>
+        ) : null}
+      </div>
+
+      <button
+        type="button"
+        disabled={!canSubmit}
+        onClick={onAnalyze}
+        className="w-full inline-flex items-center justify-center gap-2 py-3.5 px-6 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 rounded-xl shadow-2xs transition-colors whitespace-nowrap cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
+      >
+        <Sparkles className="w-4 h-4" />
+        {isLoading ? 'Анализирую переписку...' : 'Вернуть клиента в диалог'}
+      </button>
+    </section>
+  );
+}
