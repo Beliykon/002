@@ -8,6 +8,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { DEMO_BAD_DRAFTS, STOP_PHRASES } from '../data/presets';
+import { postApi } from '../utils/api';
 import type {
   DraftCheckRequest,
   DraftCheckResult,
@@ -52,19 +53,14 @@ export function AntiSlipView({
     setIsLoading(true);
     setError(null);
     try {
-      const response = await fetch('/api/check-draft', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          draftText: draftText.trim(),
-          segment,
-          channel,
-          contextText: contextText.trim() || undefined,
-        } satisfies DraftCheckRequest),
-      });
-      const data = (await response.json()) as DraftCheckResult & { error?: string };
-      if (!response.ok || !data.riskLevel) {
-        throw new Error(data.error ?? 'Не удалось проверить черновик.');
+      const data = await postApi<DraftCheckResult>('/api/check-draft', {
+        draftText: draftText.trim(),
+        segment,
+        channel,
+        contextText: contextText.trim() || undefined,
+      } satisfies DraftCheckRequest);
+      if (!data.riskLevel) {
+        throw new Error('Не удалось проверить черновик.');
       }
       setResult(data);
     } catch (err) {

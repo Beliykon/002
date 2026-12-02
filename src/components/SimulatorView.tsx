@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Loader2, RotateCcw, Send } from 'lucide-react';
+import { postApi } from '../utils/api';
 import type {
   CrmSystem,
   MessengerChannel,
@@ -86,22 +87,17 @@ export function SimulatorView({ segment, channel, crm }: SimulatorViewProps) {
     setError(null);
 
     try {
-      const response = await fetch('/api/simulate-turn', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          scenarioId,
-          segment,
-          channel,
-          crm,
-          history: messages,
-          managerMessage: text,
-        } satisfies SimulatorTurnRequest),
-      });
+      const data = await postApi<SimulatorTurnResponse>('/api/simulate-turn', {
+        scenarioId,
+        segment,
+        channel,
+        crm,
+        history: messages,
+        managerMessage: text,
+      } satisfies SimulatorTurnRequest);
 
-      const data = (await response.json()) as SimulatorTurnResponse & { error?: string };
-      if (!response.ok || !data.status) {
-        throw new Error(data.error ?? 'Ошибка симулятора.');
+      if (!data.status) {
+        throw new Error('Ошибка симулятора.');
       }
 
       if (data.clientReply) {

@@ -13,6 +13,7 @@ import { RevenueAnchorBar } from './components/RevenueAnchorBar';
 import { SimulatorView } from './components/SimulatorView';
 import { TopBar, type AppView } from './components/TopBar';
 import { DEMO_CHATS } from './data/presets';
+import { postApi } from './utils/api';
 import type {
   AnalysisResult,
   AnalyzeRequest,
@@ -151,17 +152,7 @@ export default function App() {
         companyAdvantage: companyAdvantage.trim() || undefined,
       };
 
-      const response = await fetch('/api/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      const data = (await response.json()) as AnalysisResult & { error?: string };
-
-      if (!response.ok) {
-        throw new Error(data.error ?? 'Сервер вернул ошибку при анализе переписки.');
-      }
+      const data = await postApi<AnalysisResult>('/api/analyze', payload);
 
       setResult(data);
 

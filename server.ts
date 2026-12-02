@@ -271,6 +271,23 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '16mb' }));
 
+  app.use((req, res, next) => {
+    const allowedOrigin = process.env.ALLOWED_ORIGIN?.trim();
+    const requestOrigin = req.headers.origin;
+    if (allowedOrigin && requestOrigin === allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+    } else if (!allowedOrigin && requestOrigin && requestOrigin.endsWith('.github.io')) {
+      res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
+
   // 1. Основной анализ переписки
   app.post('/api/analyze', async (req: Request, res: Response) => {
     try {

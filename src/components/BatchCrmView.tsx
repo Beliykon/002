@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Check, Copy, Download, FileSpreadsheet, Loader2, Sparkles } from 'lucide-react';
 import { DEMO_CRM_LEADS } from '../data/presets';
+import { postApi } from '../utils/api';
 import type {
   BatchReanimateRequest,
   CrmLeadRow,
@@ -129,18 +130,12 @@ export function BatchCrmView({
         })),
       };
 
-      const response = await fetch('/api/batch-reanimate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      const data = (await response.json()) as {
-        items?: Array<{ id: string; message: string }>;
-        error?: string;
-      };
-      if (!response.ok || !Array.isArray(data.items)) {
-        throw new Error(data.error ?? 'Не удалось сгенерировать сообщения для базы.');
+      const data = await postApi<{ items?: Array<{ id: string; message: string }> }>(
+        '/api/batch-reanimate',
+        payload
+      );
+      if (!Array.isArray(data.items)) {
+        throw new Error('Не удалось сгенерировать сообщения для базы.');
       }
 
       const map = new Map(data.items.map((item) => [item.id, item.message]));

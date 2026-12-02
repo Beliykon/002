@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ArrowUpRight, Check, Loader2, Search, Sparkles, Trash2 } from 'lucide-react';
+import { postApi } from '../utils/api';
 import type {
   ChanceLevel,
   SavedAnalysisRecord,
@@ -84,14 +85,9 @@ export function HistoryView({
           ropTip: r.result.ropTip,
         })),
       };
-      const response = await fetch('/api/team-summary', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = (await response.json()) as TeamSummaryResult & { error?: string };
-      if (!response.ok || !data.mainPattern) {
-        throw new Error(data.error ?? 'Не удалось сформировать сводный отчет.');
+      const data = await postApi<TeamSummaryResult>('/api/team-summary', payload);
+      if (!data.mainPattern) {
+        throw new Error('Не удалось сформировать сводный отчет.');
       }
       setTeamSummary(data);
     } catch (err) {

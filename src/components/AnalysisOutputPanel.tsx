@@ -12,6 +12,7 @@ import {
   ShieldAlert,
   TrendingUp,
 } from 'lucide-react';
+import { postApi } from '../utils/api';
 import type {
   AnalysisResult,
   ChanceLevel,
@@ -117,24 +118,15 @@ export function AnalysisOutputPanel({
     setIsObjectionLoading(true);
     setObjectionError(null);
     try {
-      const response = await fetch('/api/objection', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chatText,
-          segment,
-          channel,
-          objection,
-          companyAdvantage: companyAdvantage.trim() || undefined,
-        } satisfies ObjectionReplyRequest),
-      });
-      const data = (await response.json()) as {
-        reply?: string;
-        rationale?: string;
-        error?: string;
-      };
-      if (!response.ok || !data.reply) {
-        throw new Error(data.error ?? 'Не удалось подобрать ответ на возражение.');
+      const data = await postApi<{ reply?: string; rationale?: string }>('/api/objection', {
+        chatText,
+        segment,
+        channel,
+        objection,
+        companyAdvantage: companyAdvantage.trim() || undefined,
+      } satisfies ObjectionReplyRequest);
+      if (!data.reply) {
+        throw new Error('Не удалось подобрать ответ на возражение.');
       }
       setObjectionReply({ reply: data.reply, rationale: data.rationale ?? '' });
     } catch (err) {

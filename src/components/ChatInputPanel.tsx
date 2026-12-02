@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { detectStopPhrases } from '../data/presets';
+import { postApi } from '../utils/api';
 import type {
   CrmSystem,
   MessengerChannel,
@@ -104,15 +105,12 @@ export function ChatInputPanel({
 
     try {
       const base64 = await readBase64(file);
-      const response = await fetch('/api/extract-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64: base64, mimeType: file.type }),
+      const data = await postApi<{ chatText?: string }>('/api/extract-chat', {
+        imageBase64: base64,
+        mimeType: file.type,
       });
-
-      const data = (await response.json()) as { chatText?: string; error?: string };
-      if (!response.ok || !data.chatText) {
-        throw new Error(data.error ?? 'Не удалось распознать переписку со скриншота.');
+      if (!data.chatText) {
+        throw new Error('Не удалось распознать переписку со скриншота.');
       }
 
       onChatTextChange(data.chatText);
@@ -166,15 +164,12 @@ export function ChatInputPanel({
 
     try {
       const base64 = await readBase64(file);
-      const response = await fetch('/api/transcribe-audio', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ audioBase64: base64, mimeType: mime }),
+      const data = await postApi<{ transcript?: string }>('/api/transcribe-audio', {
+        audioBase64: base64,
+        mimeType: mime,
       });
-
-      const data = (await response.json()) as { transcript?: string; error?: string };
-      if (!response.ok || !data.transcript) {
-        throw new Error(data.error ?? 'Не удалось расшифровать голосовое сообщение.');
+      if (!data.transcript) {
+        throw new Error('Не удалось расшифровать голосовое сообщение.');
       }
 
       const prefix = chatText.trim() ? `${chatText.trim()}\n` : '';
