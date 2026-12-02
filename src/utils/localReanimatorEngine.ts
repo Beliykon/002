@@ -319,7 +319,11 @@ export function runLocalSimulateTurn(req: SimulatorTurnRequest): SimulatorTurnRe
     /(?:^|[\s,!.?«"])(?:ну\s+что|алло|ау)(?=[\s,!.?»"]|$)|(?:когда\s+оплат|срочно|почему\s+молч|жду\s+ответ|последний\s+шанс|остались\s+вопросы|актуальн)/i.test(
       lower
     );
-  const isTooShortOrBroken = msg.length < 10;
+  const lastClientMsg =
+    [...req.history].reverse().find((m) => m.role === 'client')?.text ?? '';
+  const clientAskedQuestion = lastClientMsg.trim().endsWith('?');
+  const isShortDirectReply = /^(да|есть|можем|делаем|конечно|ага|угу)[.!]?$/i.test(msg);
+  const isTooShortOrBroken = msg.length < 10 && !(clientAskedQuestion && isShortDirectReply);
   const isWallOfText = msg.length > 320;
 
   if (stopMatches.length > 0 || hasHardStop || isTooShortOrBroken || isWallOfText) {
@@ -348,13 +352,34 @@ export function runLocalSimulateTurn(req: SimulatorTurnRequest): SimulatorTurnRe
     };
   }
 
+  if (clientAskedQuestion && isShortDirectReply) {
+    const alreadySingleWord = prevClientTexts.includes('клещами вытягивать');
+    if (alreadySingleWord) {
+      return {
+        clientReply: null,
+        status: 'ghosted',
+        ropFeedback:
+          'Предприниматель устал вытягивать из вас условия по слову и закрыл чат. Отвечайте сразу фактурой: что входит, сколько стоит, какой результат.',
+        scoreDelta: -20,
+      };
+    }
+    return {
+      clientReply:
+        'Ну так напишите сразу по делу: что конкретно входит в этот вариант, сколько стоит и сколько времени от моей команды потребуется? Не люблю клещами вытягивать.',
+      status: 'active',
+      ropFeedback:
+        'Ответ одним словом («есть» / «да») раздражает занятого собственника: вы заставляете его задавать лишние вопросы. Сразу раскройте суть в 2 предложениях.',
+      scoreDelta: -5,
+    };
+  }
+
   // Психологические триггеры отторжения (не уходит сразу, но жестко ставит на место)
   const isBluntPush =
-    /(тормоз|меша|боитесь|почему\s+не|чего\s+жд[её]те|вам\s+не\s+нуж|надо\s+брать|качество\s+лучше|мы\s+профессионал)/i.test(
+    /(тормоз|меша|боитесь|смуща|сомнени|в\s*ч[её]м\s*(?:дело|причина|проблема)|что\s*(?:не\s+так|остановило)|почему\s+не|чего\s+жд[её]те|вам\s+не\s+нуж|надо\s+брать|качество\s+лучше|мы\s+профессионал)/i.test(
       lower
     );
   if (isBluntPush) {
-    const alreadyPushed = prevClientTexts.includes('не люблю') || prevClientTexts.includes('не «тормозит»');
+    const alreadyPushed = prevClientTexts.includes('не люблю') || prevClientTexts.includes('смущает то');
     if (alreadyPushed) {
       return {
         clientReply: null,
@@ -365,11 +390,12 @@ export function runLocalSimulateTurn(req: SimulatorTurnRequest): SimulatorTurnRe
       };
     }
     return {
-      clientReply:
-        'Меня ничего не «тормозит» — просто я не люблю, когда меня дожимают такими вопросами. У нас уже были подрядчики, которые обещали рост за 120 тысяч, а по факту съели время и бюджет. В чём у вас измеримый смысл на первый месяц?',
+      clientReply: /смуща/i.test(lower)
+        ? 'Смущает то, что 120 тысяч в месяц вы просите с порога, а я пока не вижу ни гарантий окупаемости, ни понимания, кто будет внедрять всё руками — ваши люди или мои менеджеры. Прошлые подрядчики так же красиво заходили.'
+        : 'Меня ничего не «тормозит» — просто я не люблю, когда меня дожимают такими вопросами. У нас уже были подрядчики, которые обещали рост за 120 тысяч, а по факту съели время и бюджет. В чём у вас измеримый смысл на первый месяц?',
       status: 'active',
       ropFeedback:
-        'Осторожно: формулировка ударила в самолюбие предпринимателя и включила защиту. Не спрашивайте «что тормозит» — признайте риск прошлых неудач и переведите разговор на конкретный первый шаг.',
+        'Осторожно: вопрос в лоб («что смущает / тормозит») звучит как допрос и включает у собственника защиту. Лучше спокойно признать сомнение по бюджету и предложить компактный первый шаг.',
       scoreDelta: -10,
     };
   }
@@ -474,6 +500,8 @@ export function runLocalSimulateTurn(req: SimulatorTurnRequest): SimulatorTurnRe
 
   const hadFriction =
     prevClientTexts.includes('не «тормозит»') ||
+    prevClientTexts.includes('смущает то') ||
+    prevClientTexts.includes('клещами вытягивать') ||
     prevClientTexts.includes('скидк') ||
     prevClientTexts.includes('времени нет');
 
