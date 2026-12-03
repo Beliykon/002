@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Copy,
   Loader2,
+  Minimize2,
   ShieldCheck,
 } from 'lucide-react';
 import { DEMO_BAD_DRAFTS, STOP_PHRASES } from '../data/presets';
@@ -12,8 +13,11 @@ import { postApi } from '../utils/api';
 import type {
   DraftCheckRequest,
   DraftCheckResult,
+  LearnedKnowledgeSummary,
   MessengerChannel,
   SalesSegment,
+  ShortenRequest,
+  ShortenResponse,
 } from '../types/reanimator';
 
 interface AntiSlipViewProps {
@@ -21,6 +25,7 @@ interface AntiSlipViewProps {
   onSegmentChange: (segment: SalesSegment) => void;
   channel: MessengerChannel;
   onChannelChange: (channel: MessengerChannel) => void;
+  learnedContext?: LearnedKnowledgeSummary;
 }
 
 export function AntiSlipView({
@@ -28,11 +33,13 @@ export function AntiSlipView({
   onSegmentChange,
   channel,
   onChannelChange,
+  learnedContext,
 }: AntiSlipViewProps) {
   const [draftText, setDraftText] = useState('');
   const [contextText, setContextText] = useState('');
   const [result, setResult] = useState<DraftCheckResult | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isShortening, setIsShortening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -58,6 +65,7 @@ export function AntiSlipView({
         segment,
         channel,
         contextText: contextText.trim() || undefined,
+        learnedContext,
       } satisfies DraftCheckRequest);
       if (!data.riskLevel) {
         throw new Error('Не удалось проверить черновик.');
@@ -67,6 +75,25 @@ export function AntiSlipView({
       setError(err instanceof Error ? err.message : 'Ошибка проверки черновика.');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleShortenRewritten = async () => {
+    if (!result?.rewrittenMessage || isShortening) return;
+    setIsShortening(true);
+    try {
+      const data = await postApi<ShortenResponse>('/api/shorten', {
+        text: result.rewrittenMessage,
+        segment,
+        channel,
+      } satisfies ShortenRequest);
+      if (data.shortened) {
+        setResult((prev) => (prev ? { ...prev, rewrittenMessage: data.shortened } : prev));
+      }
+    } catch {
+      // Keep existing message on error
+    } finally {
+      setIsShortening(false);
     }
   };
 
@@ -239,31 +266,47 @@ export function AntiSlipView({
               ) : null}
 
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <span className="text-xs font-bold text-slate-900">
                     Безопасная версия для отправки
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy('rewritten', result.rewrittenMessage)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                      copiedId === 'rewritten'
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-slate-900 text-white hover:bg-slate-800'
-                    }`}
-                  >
-                    {copiedId === 'rewritten' ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        Скопировано!
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Скопировать в 1 клик
-                      </>
-                    )}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isShortening}
+                      onClick={() => void handleShortenRewritten()}
+                      title="Сократить до 1–2 строк"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {isShortening ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Minimize2 className="w-3.5 h-3.5" />
+                      )}
+                      Короче
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('rewritten', result.rewrittenMessage)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                        copiedId === 'rewritten'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-900 text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      {copiedId === 'rewritten' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          Скопировано!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Скопировать в 1 клик
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
                 <p className="text-sm text-slate-900 leading-relaxed">
                   {result.rewrittenMessage}

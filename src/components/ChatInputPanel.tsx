@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  FileText,
   ImagePlus,
   Loader2,
   Mic,
@@ -67,6 +68,7 @@ export function ChatInputPanel({
 }: ChatInputPanelProps) {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
+  const textFileInputRef = useRef<HTMLInputElement>(null);
 
   const [isExtractingImage, setIsExtractingImage] = useState(false);
   const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
@@ -196,6 +198,24 @@ export function ChatInputPanel({
     }
   };
 
+  const processTextFile = async (file: File) => {
+    if (file.size > 2 * 1024 * 1024) {
+      setMediaError('Текстовый файл слишком большой (максимум 2 МБ).');
+      return;
+    }
+    setMediaError(null);
+    try {
+      const content = (await file.text()).trim();
+      if (content.length < 10) {
+        setMediaError('Файл пустой или содержит слишком мало текста.');
+        return;
+      }
+      onChatTextChange(content.slice(0, 18000));
+    } catch {
+      setMediaError('Не удалось прочитать текстовый файл.');
+    }
+  };
+
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
@@ -209,6 +229,11 @@ export function ChatInputPanel({
       file.name.endsWith('.opus')
     ) {
       void processAudioFile(file);
+    } else if (
+      file.type.startsWith('text/') ||
+      /\.(txt|md|csv)$/i.test(file.name)
+    ) {
+      void processTextFile(file);
     }
   };
 
@@ -323,6 +348,28 @@ export function ChatInputPanel({
                 e.target.value = '';
               }}
             />
+
+            <input
+              ref={textFileInputRef}
+              type="file"
+              accept=".txt,.md,.csv,text/plain"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void processTextFile(file);
+                e.target.value = '';
+              }}
+            />
+
+            <button
+              type="button"
+              disabled={isMediaBusy}
+              onClick={() => textFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Файл
+            </button>
 
             <button
               type="button"

@@ -10,8 +10,13 @@ import type {
   DraftCheckRequest,
   DraftCheckResult,
   ExtractChatRequest,
+  LearnedKnowledgeSummary,
+  LearnedMaterialItem,
+  LearnMaterialRequest,
   ObjectionReplyRequest,
   ObjectionType,
+  ShortenRequest,
+  SimulatorScenarioConfig,
   SimulatorTurnRequest,
   SimulatorTurnResponse,
   TeamSummaryRequest,
@@ -85,7 +90,7 @@ async function generateWithResilience(params: {
 }): Promise<GenerateContentResponse> {
   const primary = params.primaryModel ?? 'gemini-4-hydrogen';
   const fallback = params.fallbackModel ?? 'gemini-3.1-flash-lite';
-  const perAttemptMs = params.timeoutMs ?? 7000;
+  const perAttemptMs = params.timeoutMs ?? 15000;
 
   const attempts: Array<{ model: string; delayMs: number; useLiteConfig: boolean; ms: number }> = [
     { model: primary, delayMs: 0, useLiteConfig: false, ms: perAttemptMs },
@@ -146,6 +151,28 @@ function getChannelLabel(channel?: string): string {
 
 function getCrmLabel(crm?: string): string {
   return crm === 'bitrix24' ? 'Битрикс24' : 'amoCRM';
+}
+
+function formatLearnedContextBlock(ctx?: LearnedKnowledgeSummary): string {
+  if (!ctx) return '';
+  const parts: string[] = [];
+  if (Array.isArray(ctx.titles) && ctx.titles.length > 0) {
+    parts.push(`Изученные скрипты и диалоги компании: ${ctx.titles.slice(0, 6).join('; ')}`);
+  }
+  if (Array.isArray(ctx.keyFacts) && ctx.keyFacts.length > 0) {
+    parts.push(`Ключевые факты и условия бизнеса: ${ctx.keyFacts.slice(0, 6).join(' | ')}`);
+  }
+  if (Array.isArray(ctx.winningPhrases) && ctx.winningPhrases.length > 0) {
+    parts.push(`Проверенные удачные формулировки и офферы: ${ctx.winningPhrases.slice(0, 6).join(' | ')}`);
+  }
+  if (Array.isArray(ctx.objections) && ctx.objections.length > 0) {
+    parts.push(`Частые реальные возражения клиентов: ${ctx.objections.slice(0, 6).join(' | ')}`);
+  }
+  if (Array.isArray(ctx.antiPatterns) && ctx.antiPatterns.length > 0) {
+    parts.push(`Выявленные ошибки и запрещённые фразы компании: ${ctx.antiPatterns.slice(0, 6).join(' | ')}`);
+  }
+  if (parts.length === 0) return '';
+  return `НАКОПЛЕННАЯ БАЗА ЗНАНИЙ ИЗ СКРИПТОВ И ДИАЛОГОВ ПОЛЬЗОВАТЕЛЯ (используй как приоритетный контекст):\n${parts.join('\n')}`;
 }
 
 const SYSTEM_INSTRUCTION = `Ты — директор по продажам (РОП) с 17-летним опытом работы на рынке РФ и эксперт по современной психологии продаж 2027 года. Твоя задача — вернуть в диалог зависшего клиента из мессенджеров (Wazzup в amoCRM/Битрикс24, Telegram, национальный мессенджер MAX) без манипуляций, спама и дожима.
@@ -334,22 +361,27 @@ async function startServer() {
           ? body.companyAdvantage.trim().slice(0, 300)
           : 'Не указан';
 
+      const learnedBlock = formatLearnedContextBlock(body.learnedContext);
       const userPrompt = [
         `Сегмент: ${segmentLabel}`,
         `Мессенджер: ${channelLabel}`,
         `CRM-система: ${crmLabel}`,
         `Сколько дней молчит клиент: ${silenceBucket}`,
         `Главный козырь / оффер компании: ${companyAdvantage}`,
+        learnedBlock,
         '',
         'ПЕРЕПИСКА:',
         '---',
         chatText,
         '---',
-      ].join('\n');
+      ]
+        .filter((line) => line !== undefined && line !== '')
+        .join('\n');
 
       const ai = getGeminiClient();
       const response = await generateWithResilience({
         ai,
+        timeoutMs: 18000,
         contents: userPrompt,
         config: {
           systemInstruction: SYSTEM_INSTRUCTION,
@@ -532,6 +564,7 @@ async function startServer() {
           ? body.companyAdvantage.trim().slice(0, 300)
           : 'Не указан';
 
+      const learnedBlock = formatLearnedContextBlock(body.learnedContext);
       const ai = getGeminiClient();
       const response = await generateWithResilience({
         ai,
@@ -539,10 +572,13 @@ async function startServer() {
           `Сегмент: ${segmentLabel}`,
           `Мессенджер: ${channelLabel}`,
           `Козырь компании: ${advantage}`,
+          learnedBlock,
           `Ситуация: ${objectionLabels[objection] ?? objectionLabels.expensive}`,
           `Контекст исходной переписки:\n${chatText.slice(0, 3500)}`,
           'Напиши 1 короткий (2 предложения максимум), спокойный, достойный ответ в духе продаж 2027 года: без споров, без оправданий, без дожима и без стоп-слов. С микро-шагом или уважительным сохранением контакта.',
-        ].join('\n\n'),
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
         config: {
           systemInstruction:
             'Ты — директор по продажам с 17-летним стажем. Отрабатываешь возражения в Wazzup, Telegram и MAX без давления, спора и канцеляризмов. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО слово "актуально" в любых формах, а также "удалось ли ознакомиться", "вы подумали", "напоминаю о себе".',
@@ -592,6 +628,7 @@ async function startServer() {
           ? body.contextText.trim().slice(0, 2000)
           : 'Не указан';
 
+      const learnedBlock = formatLearnedContextBlock(body.learnedContext);
       const ai = getGeminiClient();
       const response = await generateWithResilience({
         ai,
@@ -599,8 +636,11 @@ async function startServer() {
           `Сегмент: ${segmentLabel}`,
           `Канал: ${channelLabel}`,
           `Контекст диалога: ${contextText}`,
+          learnedBlock,
           `ЧЕРНОВИК МЕНЕДЖЕРА ПЕРЕД ОТПРАВКОЙ:\n"${draftText}"`,
-        ].join('\n\n'),
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
         config: {
           systemInstruction: `Ты — директор по продажам с 17-летним стажем. Проверь черновик сообщения менеджера ДО отправки клиенту в Wazzup, Telegram или MAX.
 Оцени риск, что клиент прочитает и уйдет в игнор (Высокий / Средний / Низкий).
@@ -664,6 +704,7 @@ async function startServer() {
         )
         .join('\n');
 
+      const learnedBlock = formatLearnedContextBlock(body.learnedContext);
       const ai = getGeminiClient();
       const response = await generateWithResilience({
         ai,
@@ -671,12 +712,15 @@ async function startServer() {
           `Сегмент: ${segmentLabel}`,
           `CRM: ${crmLabel}`,
           `Козырь компании: ${advantage}`,
+          learnedBlock,
           `Список зависших лидов:\n${leadsText}`,
-          'Для КАЖДОГО ID сгенерируй персональное, живое реанимирующее сообщение (1-2 предложения, с легким вопросом на 5 секунд). КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНЫ фразы: "актуально", "вы подумали", "напоминаю", "удалось ли ознакомиться", "возникли вопросы", "ознакомиться со сметой". Если клиент молчит > 7 дней — используй мягкое снятие приоритета ("вижу, сейчас задача не в приоритете...").',
-        ].join('\n\n'),
+          'Для КАЖДОГО ID сгенерируй персональное, живое реанимирующее сообщение: СТРОГО 1–2 коротких предложения (максимум 180–230 символов с учётом пробелов, без длинных абзацев!) и лёгкий вопрос на 5 секунд в конце. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНЫ фразы: "актуально", "вы подумали", "напоминаю", "удалось ли ознакомиться", "возникли вопросы", "ознакомиться со сметой". Не пиши "ООО/ИП" вместо имени — обращайся по имени человека или нейтрально к команде ("Вижу, что..."). Если клиент молчит > 7 дней — используй мягкое снятие приоритета ("вижу, сейчас задача не в приоритете...").',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
         config: {
           systemInstruction:
-            'Ты — директор по продажам с 17-летним стажем. Генерируй персональные живые сообщения для массовой реанимации базы amoCRM/Битрикс24 через Wazzup, Telegram и MAX без единого спам-шаблона и канцеляризма.',
+            'Ты — директор по продажам с 17-летним стажем. Генерируй ультракороткие (до 220 символов, 1–2 предложения) персональные сообщения для массовой реанимации базы amoCRM/Битрикс24 через Wazzup, Telegram и MAX без спам-шаблонов и канцеляризмов.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -713,101 +757,335 @@ async function startServer() {
     }
   });
 
-  // 7. Тренажер-симулятор для стажеров («Дожми без дожима»)
+  // 7. Тренажер-симулятор для стажеров («Дожми без дожима») — общий builder и SSE-стриминг
+  const buildSimulatorConfig = (body: Partial<SimulatorTurnRequest>) => {
+    const managerMessage =
+      typeof body.managerMessage === 'string' ? body.managerMessage.trim() : '';
+    const history = Array.isArray(body.history) ? body.history.slice(-14) : [];
+    const channelLabel = getChannelLabel(body.channel);
+    const crmLabel = getCrmLabel(body.crm);
+    const segmentLabel =
+      body.segment === 'b2b' ? 'B2B (ЛПР, чек от 100к)' : 'B2C (услуга/розница)';
+
+    const scenarioDescriptions: Record<string, string> = {
+      price_shock:
+        'Сергей, собственник мебельного производства (9 менеджеров, ~140 заявок/мес, чек 95к, 35% зависает). Прошлый подрядчик слил 110к. Ушёл в тишину 4 дня назад после сухой цены 120 000 ₽.',
+      kp_ghost:
+        'Алексей, ком. директор логистики (12 менеджеров, >80 зависших сделок в Битрикс24). КП на 18 страниц не дочитал дальше 3-й, боится саботажа отдела. Молчит 9 дней.',
+      competitor:
+        'Илья, совладелец сети из 4 клиник (~300 обращений/мес, 50% сливается после цены). Конкуренты просят на 30% дешевле (75к вместо 110к), проверяет реальную окупаемость.',
+      partner_delay:
+        'Дмитрий, сооснователь B2B-сервиса (чек 200к, 35 зависших КП, 5 опытных менеджеров). Прикрывается фразой «обсужу с партнёром», хотя решение за ним — боится ошибиться.',
+      burned_before:
+        'Марина, владелица сети студий (6 администраторов, 60% сливается на прайсе). Отдала 180к агентству за бесполезный PDF, жёсткий негативный перенос.',
+      b2c_cold:
+        'Анна, частный клиент в мессенджере. Боится скрытых доплат к пакету 24 000 ₽, сравнивает с ценой 16 000 ₽ у других и ищет удобное окно до пятницы.',
+    };
+
+    const customScenario = body.customScenario as SimulatorScenarioConfig | undefined;
+    const scenarioDesc = customScenario
+      ? `${customScenario.profile} Скрытый бэкграунд и факты: ${customScenario.backstoryFacts}`
+      : scenarioDescriptions[body.scenarioId ?? 'price_shock'] ??
+        scenarioDescriptions.price_shock;
+
+    const currentScore =
+      typeof body.currentScore === 'number' && Number.isFinite(body.currentScore)
+        ? Math.max(0, Math.min(100, Math.round(body.currentScore)))
+        : 50;
+
+    const dialogueTranscript = history
+      .map((m) => `${m.role === 'client' ? 'Клиент' : 'Менеджер'}: ${m.text}`)
+      .join('\n');
+
+    const initialMgrCount = customScenario?.initialHistory
+      ? customScenario.initialHistory.filter((m) => m.role === 'manager').length
+      : 1;
+    const currentUserRound = Math.max(
+      1,
+      history.filter((m) => m.role === 'manager').length - initialMgrCount + 1
+    );
+    const learnedBlock = formatLearnedContextBlock(body.learnedContext);
+
+    const contents = [
+      `Сценарий и скрытый бэкграунд клиента (раскрывай цифры постепенно на СПИН-вопросы): ${scenarioDesc}`,
+      `Сегмент: ${segmentLabel} | Канал: ${channelLabel} | CRM: ${crmLabel}`,
+      learnedBlock,
+      `Текущая оценка РОПа: ${currentScore} / 100 | Текущий раунд ответа стажёра: ${currentUserRound}`,
+      `История чата:\n${dialogueTranscript}`,
+      `Новое сообщение стажёра-менеджера (длина ${managerMessage.length} симв.):\n"${managerMessage}"`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const systemInstruction = `Ты играешь две роли на уровне глубокой бизнес-психологии в тренажёре переписки «Дожми без дожима» (Wazzup / Telegram / MAX):
+
+1) ГЛУБОКИЙ ЖИВОЙ ПРЕДПРИНИМАТЕЛЬ ВМЕСТО БОТА-ЦЕНЗОРА:
+- Ты — занятой российский собственник бизнеса (или требовательный клиент). Отвечай КОРОТКО и по-деловому: строго 1–2 живых предложения (до ~165 символов), как в реальном Telegram/MAX!
+- Помни контекст: если ты в прошлом сообщении задал конкретный вопрос (о цифрах, гарантиях, нагрузках, сроках), а менеджер ушёл от ответа общими фразами («у нас качество лучше») — не спускай на тормозах, ткни прямо в это!
+- Раскрывай реальную боль и скрытые цифры бизнеса (из сценария/базы знаний) порциями, только когда менеджер заслужил доверие эмпатией и точным СПИН-вопросом.
+- Заполняй поле clientThought: 1 короткая «внутренняя мысль» предпринимателя, которую он НЕ написал в чат (например: «Окей, хотя бы не спорит про качество, а предлагает реальную проверку сметы» или «Опять давит шаблонами из CRM, ещё одно такое сообщение — заблокирую»).
+
+2) ПРАВИЛО 3–4 РАУНДОВ:
+- У менеджера минимум 3 раунда диалога (сейчас раунд №${currentUserRound}).
+- На раунде 1 и 2 НИКОГДА не ставь status = "warm" (даже на блестящий ход)! Ставь status = "active", раскрой деталь проблемы и проверь менеджера следующим неудобным вопросом (про время, команду, скрытые условия или окупаемость). Переводи в "warm" только начиная с 3-го раунда, когда сняты риски и согласован безопасный шаг.
+- Полный игнор (status = "ghosted", clientReply = null) включай ТОЛЬКО если менеджер:
+  а) откровенно хамит или прислал бессмысленный набор букв, ЛИБО
+  б) ДВА РАЗА ПОДРЯД давит, оправдывается, спорит, кидает стоп-слова («вы подумали», «актуально», «напоминаю о себе»), предлагает скидки без причины или игнорирует прямое возражение. На 1-й промах — оставайся в диалоге (status = "active") и огрызнись в 1–2 предложениях!
+
+3) ТОЧНЫЙ АУДИТ РОПа (score, tacticUsed, matchedKnowledge, ropFeedback):
+- Определи tacticUsed (2–5 слов, например: «Эмпатия (Восс) + СПИН», «Давление / Шаблон», «Закрытие на шаг (Кэмп)», «Уход от ответа»).
+- Если в промпте есть база знаний компании, проверь её строго: если менеджер применил рабочий аргумент/оффер из базы — добавь это в matchedKnowledge и начисли бонус; если нарушил антипаттерн из базы — укажи в matchedKnowledge и сними баллы.
+- Если менеджер применил эмпатию/СПИН, НО написал длинновато (> ~210 симв. или > 3 предл.) — поставь score 65–75, status = "active", пусть клиент поворчит на длину, а в ropFeedback напиши: «Хороший заход по смыслу, но сократи до 2 предложений — в мессенджере длинные тексты режут конверсию».
+- Если коротко (до 2–3 строк), снял давление и попал в боль — поднимай score (72–80 на 1-м, 81–88 на 2-м, 88–95 на 3-м+).
+- Снижай score < 40 и закрывай чат (status = "ghosted") ТОЛЬКО за грубые или 2-кратные ошибки подряд. На 1-ю ошибку снизь до 40–48.`;
+
+    const config = {
+      systemInstruction,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          clientReply: { type: Type.STRING, nullable: true },
+          clientThought: { type: Type.STRING },
+          tacticUsed: { type: Type.STRING },
+          matchedKnowledge: { type: Type.ARRAY, items: { type: Type.STRING } },
+          status: { type: Type.STRING, enum: ['active', 'warm', 'ghosted'] },
+          ropFeedback: { type: Type.STRING },
+          score: { type: Type.INTEGER },
+          scoreDelta: { type: Type.INTEGER },
+        },
+        propertyOrdering: [
+          'clientReply',
+          'clientThought',
+          'tacticUsed',
+          'matchedKnowledge',
+          'status',
+          'ropFeedback',
+          'score',
+          'scoreDelta',
+        ],
+        required: [
+          'clientReply',
+          'clientThought',
+          'tacticUsed',
+          'status',
+          'ropFeedback',
+          'score',
+          'scoreDelta',
+        ],
+      },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+    };
+
+    return { managerMessage, currentScore, currentUserRound, contents, config };
+  };
+
+  const finalizeSimulatorResponse = (
+    parsed: Partial<SimulatorTurnResponse>,
+    currentScore: number,
+    currentUserRound: number
+  ): SimulatorTurnResponse => {
+    if (!parsed.status || !parsed.ropFeedback) {
+      throw new Error('Не удалось обработать ход симуляции.');
+    }
+
+    let finalStatus = parsed.status;
+    let finalScore =
+      typeof parsed.score === 'number'
+        ? Math.max(0, Math.min(100, Math.round(parsed.score)))
+        : Math.max(
+            0,
+            Math.min(100, currentScore + (typeof parsed.scoreDelta === 'number' ? parsed.scoreDelta : 0))
+          );
+
+    // Строгая защита правила минимум 3 раундов (не пускаем в warm раньше 3-го ответа)
+    if (finalStatus === 'warm' && currentUserRound < 3) {
+      finalStatus = 'active';
+      finalScore = Math.min(84, finalScore);
+    }
+
+    return {
+      clientReply: finalStatus === 'ghosted' ? null : (parsed.clientReply ?? null),
+      clientThought: parsed.clientThought?.trim() || undefined,
+      tacticUsed: parsed.tacticUsed?.trim() || undefined,
+      matchedKnowledge: Array.isArray(parsed.matchedKnowledge)
+        ? parsed.matchedKnowledge.filter(Boolean).slice(0, 3)
+        : undefined,
+      status: finalStatus,
+      ropFeedback: parsed.ropFeedback,
+      score: finalScore,
+      scoreDelta: finalScore - currentScore,
+    };
+  };
+
   app.post('/api/simulate-turn', async (req: Request, res: Response) => {
     try {
       const body = req.body as Partial<SimulatorTurnRequest>;
-      const managerMessage =
-        typeof body.managerMessage === 'string' ? body.managerMessage.trim() : '';
-      const history = Array.isArray(body.history) ? body.history.slice(-12) : [];
-
-      if (!managerMessage) {
+      const built = buildSimulatorConfig(body);
+      if (!built.managerMessage) {
         res.status(400).json({ error: 'Напишите сообщение клиенту.' });
         return;
       }
 
-      const channelLabel = getChannelLabel(body.channel);
-      const crmLabel = getCrmLabel(body.crm);
-      const segmentLabel =
-        body.segment === 'b2b' ? 'B2B (ЛПР, чек от 100к)' : 'B2C (услуга/розница)';
-
-      const scenarioDescriptions: Record<string, string> = {
-        price_shock:
-          'Сергей, собственник мебельного производства (9 менеджеров, ~140 заявок/мес, чек 95к, 35% зависает). Прошлый подрядчик слил 110к. Ушёл в тишину 4 дня назад после сухой цены 120 000 ₽.',
-        kp_ghost:
-          'Алексей, ком. директор логистики (12 менеджеров, >80 зависших сделок в Битрикс24). КП на 18 страниц не дочитал дальше 3-й, боится саботажа отдела. Молчит 9 дней.',
-        competitor:
-          'Илья, совладелец сети из 4 клиник (~300 обращений/мес, 50% сливается после цены). Конкуренты просят на 30% дешевле (75к вместо 110к), проверяет реальную окупаемость.',
-        partner_delay:
-          'Дмитрий, сооснователь B2B-сервиса (чек 200к, 35 зависших КП, 5 опытных менеджеров). Прикрывается фразой «обсужу с партнёром», хотя решение за ним — боится ошибиться.',
-        burned_before:
-          'Марина, владелица сети студий (6 администраторов, 60% сливается на прайсе). Отдала 180к агентству за бесполезный PDF, жёсткий негативный перенос.',
-        b2c_cold:
-          'Анна, частный клиент в мессенджере. Боится скрытых доплат к пакету 24 000 ₽, сравнивает с ценой 16 000 ₽ у других и ищет удобное окно до пятницы.',
-      };
-
-      const scenarioDesc =
-        scenarioDescriptions[body.scenarioId ?? 'price_shock'] ??
-        scenarioDescriptions.price_shock;
-
-      const dialogueTranscript = history
-        .map((m) => `${m.role === 'client' ? 'Клиент' : 'Менеджер'}: ${m.text}`)
-        .join('\n');
-
       const ai = getGeminiClient();
       const response = await generateWithResilience({
         ai,
-        contents: [
-          `Сценарий и скрытый бэкграунд клиента (раскрывай цифры постепенно на хорошие СПИН-вопросы!): ${scenarioDesc}`,
-          `Сегмент: ${segmentLabel} | Канал: ${channelLabel} | CRM: ${crmLabel}`,
-          `История чата:\n${dialogueTranscript}`,
-          `Новое сообщение стажера-менеджера:\n"${managerMessage}"`,
-        ].join('\n\n'),
-        config: {
-          systemInstruction: `Ты одновременно играешь две роли:
-1) Живой реальный клиент / предприниматель 2027 года в мессенджере (Wazzup / Telegram / MAX), выстроенный по книгам СПИН-продажи (Рэкхэм), «Никогда не делите разницу» (Крис Восс), «Сначала скажите нет» (Джим Кэмп), Challenger Sale и С. Азимова.
-   Твоя живая психология:
-   - У тебя есть конкретные цифры и боль из бэкграунда. Если менеджер задаёт хороший диагностический СПИН-вопрос — постепенно открывай реальные цифры (заявки, чек, сколько сливается, прошлый неудачный опыт).
-   - Если менеджер применяет тактическую эмпатию Криса Восса («ярлыкование» боли) или право на отказ Джима Кэмпа («спокойно поставим на паузу / скажите нет») — ты заметно теплеет и перестаёшь защищаться.
-   - Если менеджер кидает голую цифру («100000» или «1 месяц и 100000 рублей») без объяснения, что входит — НЕ уходи сразу в игнор с первого раза! Живо среагируй на эту сумму («100 000 — цифру понял, но за что именно я их плачу и что увижу через неделю?»).
-   - Всегда цепляйся за точные слова менеджера («аналитика бизнеса» → ирония про 40 слайдов; «рост прибыли» → вопрос про конкретную метрику; «что смущает?» → раздражение допросом; «есть» → «не люблю клещами вытягивать»).
-   - НИКОГДА не повторяй свои прошлые фразы и не сдавайся в "warm" за 1 сообщение — проведи живой диалог на 2–4 хода.
-2) Опытный РОП-тренер, который в ropFeedback называет приём из методики (СПИН, Восс, Кэмп, Challenger) или объясняет психологический промах.
-
-ПРАВИЛА СИМУЛЯЦИИ:
-- Если менеджер прислал бессмысленный набор букв (< 10 символов, кроме прямой цифры цены или ответа «да/есть» на твой вопрос), стоп-слова («вы подумали», «актуально», «напоминаю о себе», «не дозвонился») или спам > 320 символов:
-  status = "ghosted", clientReply = null, scoreDelta = -20.
-- Если менеджер давит, предлагает голую скидку, повторяет голую цену/воду или тащит на созвон с порога:
-  status = "active" (или "ghosted" при повторе 2-3 раза), живая критичная реакция клиента, scoreDelta = -10..0.
-- Если менеджер попал в психологию (СПИН / Восс / Кэмп / снял риск команды и бюджета):
-  * На 1-м ходу ставь status = "active", scoreDelta = 15, раскрывай деталь из бэкграунда и задавай следующий острый вопрос.
-  * На 2-м+ ходу, когда закрыты риски денег и времени/команды — ставь status = "warm", scoreDelta = 25.`,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              clientReply: { type: Type.STRING, nullable: true },
-              status: { type: Type.STRING, enum: ['active', 'warm', 'ghosted'] },
-              ropFeedback: { type: Type.STRING },
-              scoreDelta: { type: Type.INTEGER },
-            },
-            required: ['status', 'ropFeedback', 'scoreDelta'],
-          },
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-        },
+        timeoutMs: 18000,
+        contents: built.contents,
+        config: built.config,
       });
 
       const parsed = parseJsonSafe<Partial<SimulatorTurnResponse>>(response.text);
-      if (!parsed.status || !parsed.ropFeedback) {
-        throw new Error('Не удалось обработать ход симуляции.');
+      res.json(finalizeSimulatorResponse(parsed, built.currentScore, built.currentUserRound));
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // 7б. Стриминг хода симуляции (SSE: живая печать ответа клиента + итог)
+  app.post('/api/simulate-turn-stream', async (req: Request, res: Response) => {
+    const body = req.body as Partial<SimulatorTurnRequest>;
+    const built = buildSimulatorConfig(body);
+    if (!built.managerMessage) {
+      res.status(400).json({ error: 'Напишите сообщение клиенту.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendEvent = (event: string, data: unknown) => {
+      if (!res.writableEnded) {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      }
+    };
+
+    try {
+      const ai = getGeminiClient();
+      let fullJson = '';
+      let emittedReplyLen = 0;
+
+      const extractPartialClientReply = (jsonBuf: string): string | null => {
+        const keyMatch = jsonBuf.match(/"clientReply"\s*:\s*"/);
+        if (!keyMatch || keyMatch.index === undefined) return null;
+        let i = keyMatch.index + keyMatch[0].length;
+        let out = '';
+        while (i < jsonBuf.length) {
+          const ch = jsonBuf[i];
+          if (ch === '"') return out;
+          if (ch === '\\') {
+            if (i + 1 >= jsonBuf.length) break;
+            const next = jsonBuf[i + 1];
+            if (next === 'n') out += '\n';
+            else if (next === 't') out += ' ';
+            else if (next === '"' || next === '\\' || next === '/') out += next;
+            else if (next === 'u') {
+              if (i + 5 >= jsonBuf.length) break;
+              const code = parseInt(jsonBuf.slice(i + 2, i + 6), 16);
+              if (!Number.isNaN(code)) out += String.fromCharCode(code);
+              i += 4;
+            } else {
+              out += next;
+            }
+            i += 2;
+            continue;
+          }
+          out += ch;
+          i += 1;
+        }
+        return out;
+      };
+
+      const streamResult = await ai.models.generateContentStream({
+        model: 'gemini-4-hydrogen',
+        contents: built.contents,
+        config: built.config as never,
+      });
+
+      for await (const chunk of streamResult) {
+        const piece = chunk.text ?? '';
+        if (!piece) continue;
+        fullJson += piece;
+        const partialReply = extractPartialClientReply(fullJson);
+        if (partialReply !== null && partialReply.length > emittedReplyLen) {
+          const delta = partialReply.slice(emittedReplyLen);
+          emittedReplyLen = partialReply.length;
+          sendEvent('delta', { text: delta, fullReply: partialReply });
+        }
       }
 
-      res.json({
-        clientReply: parsed.status === 'ghosted' ? null : (parsed.clientReply ?? null),
-        status: parsed.status,
-        ropFeedback: parsed.ropFeedback,
-        scoreDelta: typeof parsed.scoreDelta === 'number' ? parsed.scoreDelta : 0,
+      const parsed = parseJsonSafe<Partial<SimulatorTurnResponse>>(fullJson);
+      const finalPayload = finalizeSimulatorResponse(
+        parsed,
+        built.currentScore,
+        built.currentUserRound
+      );
+      sendEvent('done', finalPayload);
+      res.end();
+    } catch (err) {
+      // Фоллбэк на non-streaming resilient вызов, если стрим оборвался
+      try {
+        const ai = getGeminiClient();
+        const fallbackResp = await generateWithResilience({
+          ai,
+          timeoutMs: 18000,
+          contents: built.contents,
+          config: built.config,
+        });
+        const parsed = parseJsonSafe<Partial<SimulatorTurnResponse>>(fallbackResp.text);
+        sendEvent(
+          'done',
+          finalizeSimulatorResponse(parsed, built.currentScore, built.currentUserRound)
+        );
+        res.end();
+      } catch (innerErr) {
+        const mapped = mapGeminiError(innerErr ?? err);
+        sendEvent('error', { error: mapped.message });
+        res.end();
+      }
+    }
+  });
+
+  // 7в. Сжать любое сообщение до 1–2 строк для мессенджера
+  app.post('/api/shorten', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as Partial<ShortenRequest>;
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (text.length < 10) {
+        res.status(400).json({ error: 'Нужен текст сообщения для сокращения.' });
+        return;
+      }
+
+      const channelLabel = getChannelLabel(body.channel);
+      const ai = getGeminiClient();
+      const response = await generateWithResilience({
+        ai,
+        timeoutMs: 12000,
+        contents: [
+          `Канал: ${channelLabel} | Сегмент: ${body.segment === 'b2b' ? 'B2B' : 'B2C'}`,
+          `ИСХОДНЫЙ ТЕКСТ:\n${text}`,
+        ].join('\n\n'),
+        config: {
+          systemInstruction:
+            'Сократи сообщение менеджера до 1–2 максимально живых предложений (строго до 155–175 символов) для экрана телефона в мессенджере. Сохрани имя клиента, главный факт/цифру и короткий выбор «А или Б» в конце. КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО слово "актуально" в любых формах, а также "вы подумали", "напоминаю о себе", "удалось посмотреть".',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: { shortened: { type: Type.STRING } },
+            required: ['shortened'],
+          },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
       });
+
+      const parsed = parseJsonSafe<{ shortened?: string }>(response.text);
+      if (!parsed.shortened) {
+        throw new Error('Не удалось сократить сообщение.');
+      }
+      res.json({ shortened: parsed.shortened.trim() });
     } catch (err) {
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
@@ -861,6 +1139,169 @@ async function startServer() {
       }
 
       res.json(parsed);
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // 9. Самообучение на загруженном скрипте продаж или реальной беседе
+  app.post('/api/learn-material', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as Partial<LearnMaterialRequest>;
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (text.length < 20) {
+        res.status(400).json({
+          error: 'Загрузите текст скрипта или переписки (минимум 20 символов).',
+        });
+        return;
+      }
+      if (text.length > 25000) {
+        res.status(400).json({
+          error: 'Материал слишком длинный (максимум 25 000 символов).',
+        });
+        return;
+      }
+
+      const segmentLabel =
+        body.segment === 'b2b' ? 'B2B (ЛПР, чеки от 100к)' : 'B2C (услуги/розница)';
+      const channelLabel = getChannelLabel(body.channel);
+      const crmLabel = getCrmLabel(body.crm);
+      const kindHint =
+        body.kind === 'script'
+          ? 'Пользователь указал тип: Скрипт продаж'
+          : body.kind === 'dialogue'
+            ? 'Пользователь указал тип: Реальная беседа с клиентом'
+            : 'Определи сам: это скрипт продаж (script) или реальная беседа (dialogue)';
+
+      const ai = getGeminiClient();
+      const response = await generateWithResilience({
+        ai,
+        timeoutMs: 18000,
+        contents: [
+          `Сегмент: ${segmentLabel} | Канал: ${channelLabel} | CRM: ${crmLabel}`,
+          kindHint,
+          'МАТЕРИАЛ ДЛЯ ОБУЧЕНИЯ:',
+          text,
+        ].join('\n\n'),
+        config: {
+          systemInstruction: `Ты — директор по продажам и архитектор тренажёров. Пользователь загрузил свой реальный скрипт продаж или переписку с клиентом.
+Твоя задача — извлечь из этого материала знания компании и собрать готовый живой кейс для тренажёра «Дожми без дожима».
+
+КРИТИЧЕСКИЕ ПРАВИЛА ТОЧНОСТИ (БЕЗ ОТСЕБЯТИНЫ):
+1. Ничего не выдумывай с нуля! Запрещено подставлять вымышленные имена вроде «Иван Иванович» и придуманные цены («2.1 млн / 1.5 млн»), если в загруженном материале указаны конкретные суммы, параметры, имена или условия (например, «от 2 млн», «1.9 млн», «6 мм по ГОСТ»). Переноси ТОЧНЫЕ цифры, единицы измерения и имена из текста!
+2. Заполни:
+   - kind: "script" или "dialogue"
+   - title: короткое название ниши/темы (до 45 символов)
+   - summary: 1–2 предложения, чему система научилась из этого материала
+   - keyFacts: ключевые цифры, чеки, сроки и офферы строго из материала (1 строка)
+   - objections: список реальных возражений/сомнений клиента из материала (2–4 коротких пункта)
+   - winningPhrases: удачные фразы/приёмы/офферы, которые сработали или прописаны в скрипте (2–4 пункта, без стоп-слов)
+   - antiPatterns: ошибки/стоп-слова/запреты из материала, если есть (до 3 пунктов)
+   - scenario: готовый сценарий для симулятора:
+     * label: короткий заголовок для списка кейсов
+     * methodology: «Обучено на вашем скрипте» или «Обучено на вашей беседе»
+     * profile: кто клиент и в чём контекст (1–2 предложения, опираясь на факты из текста)
+     * backstoryFacts: скрытые детали клиента строго из текста
+     * initialRopHint: подсказка стажёру перед стартом
+     * initialHistory: 2–3 стартовых сообщения ("manager" и "client") с ТОЧНЫМИ цифрами/именами из текста, заканчивающихся возражением клиента
+     * firstGoodTurnReply, discoveryReply, empathyReply, noPressureReply, teamFearReply, warmReply: строго КОРОТКИЕ (1–2 предложения) живые ответы ОТ ЛИЦА КЛИЕНТА (покупателя/собственника, НЕ менеджера!) на ходы стажёра — со скепсисом, вопросами и живой речью без канцеляризмов!`,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              kind: { type: Type.STRING, enum: ['script', 'dialogue'] },
+              title: { type: Type.STRING },
+              summary: { type: Type.STRING },
+              keyFacts: { type: Type.STRING },
+              objections: { type: Type.ARRAY, items: { type: Type.STRING } },
+              winningPhrases: { type: Type.ARRAY, items: { type: Type.STRING } },
+              antiPatterns: { type: Type.ARRAY, items: { type: Type.STRING } },
+              scenario: {
+                type: Type.OBJECT,
+                properties: {
+                  label: { type: Type.STRING },
+                  methodology: { type: Type.STRING },
+                  profile: { type: Type.STRING },
+                  backstoryFacts: { type: Type.STRING },
+                  initialRopHint: { type: Type.STRING },
+                  initialHistory: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        role: { type: Type.STRING, enum: ['client', 'manager'] },
+                        text: { type: Type.STRING },
+                      },
+                      required: ['role', 'text'],
+                    },
+                  },
+                  firstGoodTurnReply: { type: Type.STRING },
+                  discoveryReply: { type: Type.STRING },
+                  empathyReply: { type: Type.STRING },
+                  noPressureReply: { type: Type.STRING },
+                  teamFearReply: { type: Type.STRING },
+                  warmReply: { type: Type.STRING },
+                },
+                required: [
+                  'label',
+                  'methodology',
+                  'profile',
+                  'backstoryFacts',
+                  'initialRopHint',
+                  'initialHistory',
+                  'firstGoodTurnReply',
+                  'discoveryReply',
+                  'empathyReply',
+                  'noPressureReply',
+                  'teamFearReply',
+                  'warmReply',
+                ],
+              },
+            },
+            required: [
+              'kind',
+              'title',
+              'summary',
+              'keyFacts',
+              'objections',
+              'winningPhrases',
+              'antiPatterns',
+              'scenario',
+            ],
+          },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        },
+      });
+
+      const parsed = parseJsonSafe<Omit<LearnedMaterialItem, 'id' | 'createdAt' | 'signature'>>(
+        response.text
+      );
+      if (!parsed.title || !parsed.scenario?.initialHistory?.length) {
+        throw new Error('Не удалось извлечь структуру обучения из материала.');
+      }
+
+      const id = `learned_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const item: LearnedMaterialItem = {
+        id,
+        kind: parsed.kind === 'script' ? 'script' : 'dialogue',
+        title: parsed.title,
+        createdAt: new Date().toISOString(),
+        signature: text.slice(0, 120).toLowerCase().replace(/\s+/g, ' '),
+        summary: parsed.summary,
+        keyFacts: parsed.keyFacts,
+        objections: Array.isArray(parsed.objections) ? parsed.objections : [],
+        winningPhrases: Array.isArray(parsed.winningPhrases) ? parsed.winningPhrases : [],
+        antiPatterns: Array.isArray(parsed.antiPatterns) ? parsed.antiPatterns : [],
+        scenario: {
+          ...parsed.scenario,
+          id,
+          isLearned: true,
+          sourceKind: parsed.kind === 'script' ? 'script' : 'dialogue',
+        },
+      };
+
+      res.json({ item });
     } catch (err) {
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });

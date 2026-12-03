@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AnalysisOutputPanel } from './components/AnalysisOutputPanel';
 import { AntiSlipView } from './components/AntiSlipView';
 import { BatchCrmView } from './components/BatchCrmView';
@@ -13,11 +13,16 @@ import { RevenueAnchorBar } from './components/RevenueAnchorBar';
 import { SimulatorView } from './components/SimulatorView';
 import { TopBar, type AppView } from './components/TopBar';
 import { DEMO_CHATS } from './data/presets';
-import { postApi } from './utils/api';
+import { isStaticHostingWithoutBackend, postApi } from './utils/api';
+import { runLocalLearnMaterial } from './utils/localReanimatorEngine';
 import type {
   AnalysisResult,
   AnalyzeRequest,
   CrmSystem,
+  LearnedKnowledgeSummary,
+  LearnedMaterialItem,
+  LearnMaterialRequest,
+  LearnMaterialResponse,
   MessengerChannel,
   SalesSegment,
   SavedAnalysisRecord,
@@ -28,6 +33,18 @@ import type {
 const HISTORY_STORAGE_KEY = 'reanimator_history_2027_v2';
 const CHECK_STORAGE_KEY = 'reanimator_avg_check_v1';
 const ADVANTAGE_STORAGE_KEY = 'reanimator_company_advantage_v1';
+const LEARNED_KB_STORAGE_KEY = 'reanimator_learned_kb_v1';
+
+function loadSavedLearnedItems(): LearnedMaterialItem[] {
+  try {
+    const raw = localStorage.getItem(LEARNED_KB_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as LearnedMaterialItem[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 function loadSavedHistory(): SavedAnalysisRecord[] {
   try {
@@ -84,6 +101,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
 
   const [history, setHistory] = useState<SavedAnalysisRecord[]>(loadSavedHistory);
+  const [learnedItems, setLearnedItems] = useState<LearnedMaterialItem[]>(loadSavedLearnedItems);
 
   useEffect(() => {
     try {
@@ -92,6 +110,41 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [history]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LEARNED_KB_STORAGE_KEY, JSON.stringify(learnedItems));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [learnedItems]);
+
+  const learnedContext = useMemo<LearnedKnowledgeSummary>(() => {
+    const unique = (arr: string[]) =>
+      Array.from(new Set(arr.map((s) => s.trim()).filter(Boolean))).slice(0, 8);
+    return {
+      titles: unique(learnedItems.map((i) => i.title)),
+      keyFacts: unique(learnedItems.map((i) => i.keyFacts)),
+      winningPhrases: unique(learnedItems.flatMap((i) => i.winningPhrases)),
+      objections: unique(learnedItems.flatMap((i) => i.objections)),
+      antiPatterns: unique(learnedItems.flatMap((i) => i.antiPatterns)),
+    };
+  }, [learnedItems]);
+
+  const addOrUpdateLearnedItem = (item: LearnedMaterialItem) => {
+    setLearnedItems((prev) => {
+      const filtered = prev.filter(
+        (existing) =>
+          existing.id !== item.id &&
+          (!item.signature || existing.signature !== item.signature)
+      );
+      return [item, ...filtered].slice(0, 15);
+    });
+  };
+
+  const removeLearnedItem = (id: string) => {
+    setLearnedItems((prev) => prev.filter((item) => item.id !== id));
+  };
 
   const handleAverageCheckChange = (value: number) => {
     setAverageCheck(value);
@@ -143,13 +196,15 @@ export default function App() {
     setError(null);
 
     try {
+      const trimmedChat = chatText.trim();
       const payload: AnalyzeRequest = {
-        chatText: chatText.trim(),
+        chatText: trimmedChat,
         segment,
         silenceBucket,
         channel,
         crm,
         companyAdvantage: companyAdvantage.trim() || undefined,
+        learnedContext,
       };
 
       const data = await postApi<AnalysisResult>('/api/analyze', payload);
@@ -161,10 +216,9 @@ export default function App() {
           ? crypto.randomUUID()
           : String(Date.now());
       const firstLine =
-        chatText
-          .trim()
+        trimmedChat
           .split('\n')
-          .find((l) => l.trim().length > 0) ?? chatText.trim();
+          .find((l) => l.trim().length > 0) ?? trimmedChat;
 
       const record: SavedAnalysisRecord = {
         id: newId,
@@ -174,7 +228,7 @@ export default function App() {
         crm,
         silenceBucket,
         chatPreview: firstLine.slice(0, 120),
-        chatText: chatText.trim(),
+        chatText: trimmedChat,
         rescued: false,
         winningScenario: null,
         result: data,
@@ -182,6 +236,43 @@ export default function App() {
 
       setCurrentRecordId(newId);
       setHistory((prev) => [record, ...prev].slice(0, 50));
+
+      // Автообучение на загруженной переписке или скрипте (кроме неизменённого демо-примера)
+      const isRawDemo =
+        trimmedChat === DEMO_CHATS.b2c.chatText.trim() ||
+        trimmedChat === DEMO_CHATS.b2b.chatText.trim();
+      if (!isRawDemo && trimmedChat.length >= 40) {
+        const { item: localItem } = runLocalLearnMaterial({
+          text: trimmedChat,
+          kind: 'auto',
+          segment,
+          channel,
+          crm,
+        });
+        if (data.diagnosis?.verdict && !localItem.objections.length) {
+          localItem.objections = [data.diagnosis.verdict.slice(0, 110)];
+        }
+        addOrUpdateLearnedItem(localItem);
+
+        // При подключённом сервере тихо углубляем выученную карточку через Gemini без блокировки интерфейса
+        if (!isStaticHostingWithoutBackend()) {
+          void postApi<LearnMaterialResponse>('/api/learn-material', {
+            text: trimmedChat,
+            kind: 'auto',
+            segment,
+            channel,
+            crm,
+          } satisfies LearnMaterialRequest)
+            .then((res) => {
+              if (res.item?.scenario) {
+                addOrUpdateLearnedItem(res.item);
+              }
+            })
+            .catch(() => {
+              // Keep instant local item on silent background error
+            });
+        }
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -194,6 +285,9 @@ export default function App() {
   };
 
   const handleToggleRescued = (id: string) => {
+    const target = history.find((rec) => rec.id === id);
+    const becomingRescued = target ? !target.rescued : false;
+
     setHistory((prev) =>
       prev.map((rec) =>
         rec.id === id
@@ -205,6 +299,43 @@ export default function App() {
           : rec
       )
     );
+
+    // Запоминаем сработавший заход при отметке «Клиент вернулся в диалог»
+    if (target && becomingRescued) {
+      const winnerId = target.winningScenario ?? 'expert_value';
+      const winningText =
+        target.result.scenarios.find((s) => s.id === winnerId)?.message ??
+        target.result.scenarios[0]?.message;
+      if (winningText) {
+        const sig = target.chatText.slice(0, 120).toLowerCase().replace(/\s+/g, ' ');
+        setLearnedItems((prev) => {
+          const existing = prev.find((i) => i.signature === sig);
+          if (existing) {
+            return prev.map((i) =>
+              i.id === existing.id
+                ? {
+                    ...i,
+                    winningPhrases: Array.from(
+                      new Set([winningText.slice(0, 160), ...i.winningPhrases])
+                    ).slice(0, 5),
+                  }
+                : i
+            );
+          }
+          const { item } = runLocalLearnMaterial({
+            text: target.chatText,
+            kind: 'dialogue',
+            segment: target.segment,
+            channel: target.channel,
+            crm: target.crm,
+          });
+          item.winningPhrases = Array.from(
+            new Set([winningText.slice(0, 160), ...item.winningPhrases])
+          ).slice(0, 5);
+          return [item, ...prev].slice(0, 15);
+        });
+      }
+    }
   };
 
   const handleSelectWinningScenario = (id: string, winner: ScenarioId | 'custom') => {
@@ -308,6 +439,7 @@ export default function App() {
                 segment={segment}
                 channel={channel}
                 companyAdvantage={companyAdvantage}
+                learnedContext={learnedContext}
                 onToggleRescued={() => {
                   if (currentRecordId) handleToggleRescued(currentRecordId);
                 }}
@@ -328,6 +460,7 @@ export default function App() {
             onSegmentChange={handleSegmentChange}
             channel={channel}
             onChannelChange={setChannel}
+            learnedContext={learnedContext}
           />
         ) : null}
 
@@ -338,11 +471,21 @@ export default function App() {
             crm={crm}
             onCrmChange={setCrm}
             companyAdvantage={companyAdvantage}
+            learnedContext={learnedContext}
           />
         ) : null}
 
         {activeView === 'simulator' ? (
-          <SimulatorView segment={segment} channel={channel} crm={crm} />
+          <SimulatorView
+            segment={segment}
+            channel={channel}
+            crm={crm}
+            learnedItems={learnedItems}
+            learnedContext={learnedContext}
+            onAddLearnedItem={addOrUpdateLearnedItem}
+            onRemoveLearnedItem={removeLearnedItem}
+            onClearLearnedItems={() => setLearnedItems([])}
+          />
         ) : null}
 
         {activeView === 'history' ? (

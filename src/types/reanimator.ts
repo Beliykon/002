@@ -34,6 +34,7 @@ export interface AnalyzeRequest {
   channel: MessengerChannel;
   crm: CrmSystem;
   companyAdvantage?: string;
+  learnedContext?: LearnedKnowledgeSummary;
 }
 
 export interface ExtractChatRequest {
@@ -52,6 +53,7 @@ export interface ObjectionReplyRequest {
   channel: MessengerChannel;
   objection: ObjectionType;
   companyAdvantage?: string;
+  learnedContext?: LearnedKnowledgeSummary;
 }
 
 export interface DraftCheckRequest {
@@ -59,6 +61,7 @@ export interface DraftCheckRequest {
   segment: SalesSegment;
   channel: MessengerChannel;
   contextText?: string;
+  learnedContext?: LearnedKnowledgeSummary;
 }
 
 export interface DraftCheckResult {
@@ -90,11 +93,66 @@ export interface BatchReanimateRequest {
     daysSilent: number;
     lastMessage: string;
   }>;
+  learnedContext?: LearnedKnowledgeSummary;
 }
 
 export interface SimulatorMessage {
   role: 'client' | 'manager';
   text: string;
+}
+
+export interface SimulatorScenarioConfig {
+  id: string;
+  label: string;
+  methodology: string;
+  profile: string;
+  backstoryFacts: string;
+  initialRopHint: string;
+  initialHistory: SimulatorMessage[];
+  firstGoodTurnReply: string;
+  discoveryReply: string;
+  empathyReply: string;
+  noPressureReply: string;
+  teamFearReply: string;
+  warmReply: string;
+  isLearned?: boolean;
+  sourceKind?: LearnedMaterialKind;
+}
+
+export type LearnedMaterialKind = 'script' | 'dialogue';
+
+export interface LearnedMaterialItem {
+  id: string;
+  kind: LearnedMaterialKind;
+  title: string;
+  createdAt: string;
+  signature?: string;
+  summary: string;
+  keyFacts: string;
+  objections: string[];
+  winningPhrases: string[];
+  antiPatterns: string[];
+  scenario: SimulatorScenarioConfig;
+}
+
+export interface LearnedKnowledgeSummary {
+  titles: string[];
+  keyFacts: string[];
+  winningPhrases: string[];
+  objections: string[];
+  antiPatterns: string[];
+}
+
+export interface LearnMaterialRequest {
+  text: string;
+  kind: 'auto' | LearnedMaterialKind;
+  segment: SalesSegment;
+  channel: MessengerChannel;
+  crm: CrmSystem;
+}
+
+export interface LearnMaterialResponse {
+  item: LearnedMaterialItem;
 }
 
 export interface SimulatorTurnRequest {
@@ -104,13 +162,30 @@ export interface SimulatorTurnRequest {
   crm: CrmSystem;
   history: SimulatorMessage[];
   managerMessage: string;
+  currentScore?: number;
+  customScenario?: SimulatorScenarioConfig;
+  learnedContext?: LearnedKnowledgeSummary;
 }
 
 export interface SimulatorTurnResponse {
   clientReply: string | null;
+  clientThought?: string;
+  tacticUsed?: string;
+  matchedKnowledge?: string[];
   status: 'active' | 'warm' | 'ghosted';
   ropFeedback: string;
   scoreDelta: number;
+  score?: number;
+}
+
+export interface ShortenRequest {
+  text: string;
+  segment: SalesSegment;
+  channel: MessengerChannel;
+}
+
+export interface ShortenResponse {
+  shortened: string;
 }
 
 export interface TeamSummaryRequest {

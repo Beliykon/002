@@ -8,19 +8,97 @@ import type {
   CrmSystem,
   DraftCheckRequest,
   DraftCheckResult,
+  LearnedKnowledgeSummary,
+  LearnedMaterialItem,
+  LearnMaterialRequest,
+  LearnMaterialResponse,
   MessengerChannel,
   ObjectionReplyRequest,
+  ShortenRequest,
+  ShortenResponse,
+  SimulatorMessage,
+  SimulatorScenarioConfig,
   SimulatorTurnRequest,
   SimulatorTurnResponse,
   TeamSummaryRequest,
   TeamSummaryResult,
 } from '../types/reanimator';
 
+function stripTimestamp(line: string): string {
+  return line
+    .replace(/^(?:\[[^\]]+\]\s*|\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?(?:,?\s+\d{1,2}:\d{2}(?::\d{2})?)?\s*[-—]?\s*)/, '')
+    .trim();
+}
+
+function stripLabelPrefix(text: string): string {
+  return text
+    .replace(
+      /^(?:главное\s+отличие|ключевое\s+отличие|отличие|преимущество|оффер|ответ|аргумент|при[её]м|решение|правило|скрипт)\s*[:\-—]\s*/i,
+      ''
+    )
+    .trim();
+}
+
+function truncateAtWord(text: string, maxLen: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxLen) return trimmed;
+  const slice = trimmed.slice(0, maxLen);
+  const lastSpace = slice.lastIndexOf(' ');
+  const cut = lastSpace > Math.floor(maxLen * 0.45) ? slice.slice(0, lastSpace) : slice;
+  return cut.replace(/[\s,;:\-—.(]+$/, '').trim();
+}
+
+function toDativeTopic(raw?: string): string {
+  if (!raw) return 'проекту';
+  const lower = raw.toLowerCase();
+  if (lower.startsWith('смет')) return 'смете';
+  if (lower === 'кп') return 'КП';
+  if (lower.startsWith('расч')) return 'расчёту';
+  if (lower.startsWith('ангар')) return 'ангару';
+  if (lower.startsWith('проект')) return 'проекту';
+  if (lower.startsWith('объект')) return 'объекту';
+  if (lower.startsWith('заявк')) return 'заявке';
+  if (lower.startsWith('договор')) return 'договору';
+  return lower;
+}
+
 function extractClientName(text: string): string | null {
   const labeledMatch = text.match(/Клиент\s*\(([^,)\n]{2,24})/i);
   if (labeledMatch?.[1]) {
     const candidate = labeledMatch[1].trim().split(/\s+/)[0];
     if (candidate.length >= 2) return candidate;
+  }
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const cleanLine = stripTimestamp(rawLine);
+    const speakerMatch = cleanLine.match(/^([А-ЯЁ][а-яё]{2,18})\s*:\s*\S+/);
+    if (speakerMatch?.[1]) {
+      const candidate = speakerMatch[1].trim();
+      if (
+        ![
+          'Менеджер',
+          'Оператор',
+          'Продавец',
+          'Роп',
+          'РОП',
+          'Бот',
+          'Администратор',
+          'Система',
+          'Клиент',
+          'Покупатель',
+          'Заказчик',
+          'Лид',
+          'Ответ',
+          'Оффер',
+          'Скрипт',
+          'Правило',
+          'Нельзя',
+          'Запрещено',
+        ].includes(candidate)
+      ) {
+        return candidate;
+      }
+    }
   }
 
   const greetingMatch = text.match(
@@ -47,7 +125,9 @@ function crmName(crm?: CrmSystem): string {
 }
 
 function withName(name: string | null, sentence: string): string {
-  return name ? `${name}, ${sentence.charAt(0).toLowerCase()}${sentence.slice(1)}` : sentence;
+  return name
+    ? `${name}, ${sentence.charAt(0).toLowerCase()}${sentence.slice(1)}`
+    : `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
 }
 
 export function runLocalAnalyze(req: AnalyzeRequest): AnalysisResult {
@@ -56,14 +136,19 @@ export function runLocalAnalyze(req: AnalyzeRequest): AnalysisResult {
   const name = extractClientName(text);
   const stopMatches = detectStopPhrases(text);
   const advantage = req.companyAdvantage?.trim();
-  const hasPrice = /\d+\s?(?:000|к\b|₽|руб|тыс)/i.test(text) || lower.includes('прайс') || lower.includes('стоим');
+  const hasPrice =
+    /\d+(?:[.,]\d+)?\s*(?:000|к\b|₽|руб|тыс|млн|млрд)/i.test(text) ||
+    lower.includes('прайс') ||
+    lower.includes('стоим');
   const hasKp = lower.includes('кп') || lower.includes('предложен') || lower.includes('смет') || lower.includes('презентац');
   const hasThink = lower.includes('подума') || lower.includes('передал') || lower.includes('финдир') || lower.includes('руковод');
-  const hasCompetitor = lower.includes('дешев') || lower.includes('конкурент') || lower.includes('други');
+  const hasCompetitor = /(?:дешев|конкурент|други|местн|гаражн)/i.test(lower);
 
   let verdict = `Менеджер потерял инициативу в ${channelName(req.channel)}: после ответа клиент ушёл в паузу, так как не получил лёгкого следующего шага.`;
   if (stopMatches.length > 0) {
     verdict = `Сделка застряла из-за стоп-фраз (${stopMatches.map((s) => s.phrase).join(', ')}): клиент почувствовал шаблонный пинг из ${crmName(req.crm)} и замолчал.`;
+  } else if (hasCompetitor && hasPrice) {
+    verdict = `Клиент сравнивает с более дешёвым предложением, потому что в переписке не показали скрытые риски экономии и не предложили безопасную проверку.`;
   } else if (hasKp && hasThink) {
     verdict = `Типичный слив после отправки сметы/КП: менеджер переложил решение на клиента без понятного критерия выбора.`;
   } else if (hasPrice) {
@@ -85,24 +170,45 @@ export function runLocalAnalyze(req: AnalyzeRequest): AnalysisResult {
     chanceNote = 'Нужна смена угла общения или снятие напряжения.';
   }
 
-  const advSuffix = advantage ? ` Как вариант, можем начать с короткого формата: ${advantage}.` : '';
+  const rawLearnedPhrase = req.learnedContext?.winningPhrases?.[0]?.trim() ?? '';
+  const learnedPhrase = stripLabelPrefix(rawLearnedPhrase).replace(/[.!?]+$/, '');
+  const learnedFact = stripLabelPrefix(req.learnedContext?.keyFacts?.[0]?.trim() ?? '').replace(/[.!?]+$/, '');
+  const effectiveAdvantage = stripLabelPrefix(advantage || learnedPhrase).replace(/[.!?]+$/, '');
+  const isAgencyOrCrmDomain = /(crm|амо|битрикс|маркетинг|трафик|реклам|лид|агентств|saas)/i.test(text);
 
-  const s1 =
-    req.segment === 'b2b'
+  const s1 = effectiveAdvantage
+    ? withName(
+        name,
+        hasCompetitor
+          ? `согласен, разница в цифрах заметная — в дешёвых расчётах часто экономят на скрытых пунктах. ${effectiveAdvantage.charAt(0).toUpperCase()}${effectiveAdvantage.slice(1)}. Подскажите, ближе сейчас сравнить две сметы по пунктам или зафиксировать этап на пробу?`
+          : `чтобы не грузить лишними деталями: ${effectiveAdvantage.charAt(0).toLowerCase()}${effectiveAdvantage.slice(1)}. Подскажите, сейчас важнее уточнить сроки старта или разобрать расчёт по пунктам?`
+      )
+    : req.segment === 'b2b'
       ? withName(
           name,
-          `чтобы вы не тратили время на разбор цифр в одиночку: на прошлой неделе похожая команда в ${crmName(req.crm)} вышла на окупаемость за первый месяц без перестройки текущих процессов.${advSuffix} Подскажите, для вас сейчас важнее ускорить запуск или сначала закрыть вопрос по бюджету?`
+          hasCompetitor
+            ? `согласен, переплачивать вслепую смысла нет — обычно разница в цене кроется в материалах или скрытых допработах. Можем за 10 минут сверить вашу смету с тем расчётом, чтобы вы видели объективную картину — посмотреть вместе или пока прислать короткий чек-лист проверки?`
+            : isAgencyOrCrmDomain
+              ? `на прошлой неделе похожая команда в ${crmName(req.crm)} запустилась без долгой раскачки и уже в первый месяц увидела возврат вложений. Подскажите, сейчас важнее ускорить запуск или сначала сжать стартовый бюджет?`
+              : `чтобы вы не тратили время на разбор цифр в одиночку: можем разбить задачу на понятный первый этап с фиксацией сроков и бюджета без скрытых доплат. Сейчас важнее уложиться в конкретный срок или оптимизировать бюджет?`
         )
       : withName(
           name,
-          `подготовил короткую подсказку по вашей задаче, чтобы проще сориентироваться без лишних созвонов.${advSuffix} Вам ближе базовый вариант под ключ или расширенный с запасом по срокам?`
+          `подготовил короткую подсказку по вашей задаче, чтобы проще сориентироваться без лишних созвонов. Вам ближе базовый вариант под ключ или поэтапный запуск?`
         );
 
+  const cleanLearnedFact = truncateAtWord(
+    learnedFact.replace(/\s*\(([^)]+)\)/g, ' — $1').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim(),
+    70
+  )
+    .replace(/[.!?·]+$/, '')
+    .trim();
+  const factHint = cleanLearnedFact ? ` (опора на ваши условия: ${cleanLearnedFact})` : '';
   const s2 =
     req.segment === 'b2b'
       ? withName(
           name,
-          `понимаю, что сейчас в приоритете операционка и лишние созвоны ни к чему. Если большой пакет пока не укладывается в планы, можем вынести 1-й этап в короткий пилот на неделю — показать расчёт в 3 строчках?`
+          `понимаю, что в операционке не до длинных переговоров. Если полный объём пока под вопросом, можем вынести старт в небольшой первый шаг${factHint} — прислать расчёт в 3 строчках?`
         )
       : withName(
           name,
@@ -113,7 +219,7 @@ export function runLocalAnalyze(req: AnalyzeRequest): AnalysisResult {
     req.segment === 'b2b'
       ? withName(
           name,
-          `чтобы не держать открытую задачу в ${crmName(req.crm)} и не шуметь в ${channelName(req.channel)}: если проект поставили на паузу, просто напишите «пауза» — я закрою обращение и вернусь, когда скажете.`
+          `чтобы не держать открытую задачу в ${crmName(req.crm)} и не шуметь в ${channelName(req.channel)}: если вопрос поставили на паузу, просто напишите «пауза» — я закрою обращение и вернусь, когда скажете.`
         )
       : withName(
           name,
@@ -129,8 +235,10 @@ export function runLocalAnalyze(req: AnalyzeRequest): AnalysisResult {
     stopMatches.length > 0
       ? `Убрать из переписки шаблоны вроде ${stopMatches[0].phrase} и заканчивать каждое сообщение выбором из 2 вариантов.`
       : hasPrice
-        ? `Перед тем как называть цену в ${channelName(req.channel)}, давать 2-3 строки контекста результата и предлагать вилку из 2 вариантов.`
-        : `Фиксировать в конце сообщения лёгкий вопрос на 5 секунд («А или Б»), чтобы клиент не уходил в «подумаю».`;
+        ? `Перед тем как называть цену в ${channelName(req.channel)}, показывать за счёт чего формируется смета и давать вилку из 2 вариантов.`
+        : learnedPhrase
+          ? `Фиксировать в конце сообщения лёгкий выбор «А или Б» и чаще опираться на проверенный ход команды: «${learnedPhrase.slice(0, 65)}».`
+          : `Фиксировать в конце сообщения лёгкий вопрос на 5 секунд («А или Б»), чтобы клиент не уходил в «подумаю».`;
 
   return {
     diagnosis: { verdict, chanceLevel, chanceNote },
@@ -164,7 +272,8 @@ export function runLocalAnalyze(req: AnalyzeRequest): AnalysisResult {
 
 export function runLocalObjection(req: ObjectionReplyRequest): { reply: string; rationale: string } {
   const name = extractClientName(req.chatText);
-  const advantage = req.companyAdvantage?.trim();
+  const rawAdvantage = req.companyAdvantage?.trim() || req.learnedContext?.winningPhrases?.[0]?.trim() || '';
+  const advantage = stripLabelPrefix(rawAdvantage).replace(/[.!?]+$/, '').trim();
   const isB2b = req.segment === 'b2b';
 
   switch (req.objection) {
@@ -173,8 +282,8 @@ export function runLocalObjection(req: ObjectionReplyRequest): { reply: string; 
         reply: withName(
           name,
           isB2b
-            ? `согласен, сумма ощутимая, поэтому не предлагаю сразу идти в полный объём.${advantage ? ` Можно зайти через ${advantage}.` : ''} Какой потолок по бюджету на первый этап был бы комфортным, чтобы я пересобрал смету без потери результата?`
-            : `понимаю, бюджет важен.${advantage ? ` У нас как раз есть вариант: ${advantage}.` : ''} Если разбить задачу на базовый минимум без допов, уложимся заметно мягче — прислать такой расчёт?`
+            ? `согласен, сумма ощутимая, поэтому не предлагаю сразу идти в полный объём.${advantage ? ` Можно опираться на наш главный принцип: ${advantage.charAt(0).toLowerCase()}${advantage.slice(1)}.` : ''} Какой потолок по бюджету на первый этап был бы комфортным, чтобы я пересобрал смету без потери результата?`
+            : `понимаю, бюджет важен.${advantage ? ` У нас как раз есть вариант: ${advantage.charAt(0).toLowerCase()}${advantage.slice(1)}.` : ''} Если разбить задачу на базовый минимум без допов, уложимся заметно мягче — прислать такой расчёт?`
         ),
         rationale: 'Не спорим с ценой, убираем давление и переводим разговор в удобный первый шаг или бюджетную рамку.',
       };
@@ -229,6 +338,12 @@ export function runLocalCheckDraft(req: DraftCheckRequest): DraftCheckResult {
   if (/(срочно|только сегодня|остались вопросы|жду ответ|когда оплат)/i.test(lower)) {
     issues.push('Ощущается давление и дожим — в 2027 году это сразу отправляет диалог в игнор.');
   }
+  for (const anti of req.learnedContext?.antiPatterns ?? []) {
+    const cleanAnti = anti.replace(/[«»"]/g, '').trim().toLowerCase();
+    if (cleanAnti.length >= 4 && lower.includes(cleanAnti)) {
+      issues.push(`Антипаттерн из вашей базы знаний («${anti}»): ранее на таких формулировках клиенты срывались.`);
+    }
+  }
 
   const riskLevel: DraftCheckResult['riskLevel'] =
     stopMatches.length > 0 || issues.length >= 3
@@ -238,11 +353,22 @@ export function runLocalCheckDraft(req: DraftCheckRequest): DraftCheckResult {
         : 'Низкий';
 
   const name = extractClientName(draft) || extractClientName(req.contextText ?? '');
-  const rewrittenMessage =
-    req.segment === 'b2b'
+  const rawLearnedPhrase = req.learnedContext?.winningPhrases?.[0]?.trim() ?? '';
+  const learnedPhrase = stripLabelPrefix(rawLearnedPhrase).replace(/[.!?]+$/, '');
+  const topicMatch = (draft + ' ' + (req.contextText ?? '')).match(
+    /(смет[еуа]?|кп|расч[её]т\w*|ангар\w*|проект\w*|объект\w*|заявк\w*|договор\w*)/i
+  );
+  const topicWord = toDativeTopic(topicMatch?.[1]);
+
+  const rewrittenMessage = learnedPhrase
+    ? withName(
+        name,
+        `не хочу отвлекать дежурными вопросами по ${topicWord}. ${learnedPhrase.charAt(0).toUpperCase()}${learnedPhrase.slice(1)} — удобнее проверить такой вариант на этой неделе или пока ставим задачу на паузу?`
+      )
+    : req.segment === 'b2b'
       ? withName(
           name,
-          `чтобы не отвлекать лишними звонками в ${channelName(req.channel)}: если задача ещё в планах на этот месяц, подскажите, что сейчас важнее — сравнить 2 варианта бюджета или посмотреть короткий кейс по вашей нише?`
+          `не хочу отвлекать лишними пингами по ${topicWord}. Подскажите в двух словах: сейчас важнее пересмотреть бюджет по этапам или пока ставим вопрос на паузу?`
         )
       : withName(
           name,
@@ -267,32 +393,107 @@ export function runLocalCheckDraft(req: DraftCheckRequest): DraftCheckResult {
   };
 }
 
+function extractLeadGreetingName(leadName: string): string | null {
+  const firstToken = leadName.split(/[\s(«"]+/).filter(Boolean)[0]?.trim() ?? '';
+  if (!firstToken || firstToken.length < 2) return null;
+  if (/^(?:ООО|ИП|ОАО|ЗАО|ПАО|АО|ГК|ТД|ТК|НПО|ЧОП|СРО|ФГУП|МУП)$/i.test(firstToken)) {
+    return null;
+  }
+  return firstToken;
+}
+
+export function runLocalShorten(req: ShortenRequest): ShortenResponse {
+  const raw = req.text.replace(/\s+/g, ' ').trim();
+  if (raw.length <= 155) {
+    return { shortened: raw };
+  }
+
+  const nameMatch = raw.match(/^([А-ЯЁ][а-яё]{2,18}),\s*/);
+  const namePrefix = nameMatch?.[1] ? `${nameMatch[1]}, ` : '';
+  const body = nameMatch ? raw.slice(nameMatch[0].length) : raw;
+
+  const sentences = body
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (sentences.length >= 2) {
+    const nonGreeting = sentences.filter(
+      (s) => !/^(?:добрый\s+(?:день|вечер|утро)|здравствуйте|привет)[.!]?$/i.test(s)
+    );
+    const pool = nonGreeting.length >= 2 ? nonGreeting : sentences;
+    const factCandidate =
+      pool.slice(0, -1).find((s) => /\d|%\s*|₽|руб|млн|тыс|гост|гарант|инженер|расч[её]т|пилот|смет/i.test(s)) ??
+      pool[0];
+    const first = factCandidate
+      .replace(/^(?:чтобы не отвлекать|понимаю|вижу|согласен)[^:—\-]*[:\-—]\s*/i, '')
+      .replace(/^чтобы вы понимали разницу:\s*/i, '');
+    const last = pool[pool.length - 1];
+    const combined = `${namePrefix}${first} ${last}`.replace(/\s+/g, ' ').trim();
+    if (combined.length <= 185) {
+      return { shortened: combined };
+    }
+    const shortFirst = truncateAtWord(first, 90).replace(/[,:;—-]+$/, '');
+    const shortLast = last.length <= 85 ? last : truncateAtWord(last, 85) + (last.endsWith('?') ? '?' : '');
+    const compact = `${namePrefix}${shortFirst}. ${shortLast}`.replace(/\s+/g, ' ').trim();
+    return { shortened: compact };
+  }
+
+  const questionIdx = body.lastIndexOf('?');
+  if (questionIdx > 30) {
+    const tailPart = body.slice(Math.max(0, body.lastIndexOf('.', questionIdx - 1) + 1)).trim();
+    const headPart = truncateAtWord(body.slice(0, body.length - tailPart.length), 75);
+    const merged = headPart
+      ? `${namePrefix}${headPart}. ${tailPart}`.replace(/\s+/g, ' ').trim()
+      : `${namePrefix}${tailPart}`.trim();
+    if (merged.length <= 185) return { shortened: merged };
+  }
+
+  const cut = truncateAtWord(raw, 165);
+  return { shortened: /[.!?]$/.test(cut) ? cut : `${cut}?` };
+}
+
 export function runLocalBatchReanimate(
   req: BatchReanimateRequest
 ): { items: Array<{ id: string; message: string }> } {
-  const advantage = req.companyAdvantage?.trim();
+  const rawAdvantage = req.companyAdvantage?.trim() || req.learnedContext?.winningPhrases?.[0]?.trim() || '';
+  const cleanAdv = truncateAtWord(
+    stripLabelPrefix(rawAdvantage).replace(/[.!?]+$/, '').trim(),
+    72
+  );
   const items = req.leads.slice(0, 25).map((lead) => {
-    const firstName = lead.name.split(/[\s(]/)[0]?.trim() || lead.name;
+    const greetingName = extractLeadGreetingName(lead.name);
     const isLongSilence = lead.daysSilent > 7;
-    const advBit = advantage ? ` Можем начать с лёгкого шага — ${advantage}.` : '';
+    const advBit = cleanAdv
+      ? ` Опора: ${cleanAdv.charAt(0).toLowerCase()}${cleanAdv.slice(1)}.`
+      : '';
 
     if (isLongSilence) {
       return {
         id: lead.id,
-        message: `${firstName}, вижу, что после этапа «${lead.crmStage}» задача ушла из приоритета — не буду отвлекать. Если вернётесь к вопросу позже, подскажите, поставить напоминание на следующий месяц или закрываем обращение?`,
+        message: withName(
+          greetingName,
+          `вижу, что после этапа «${lead.crmStage}» задача ушла на паузу — не буду шуметь. Поставить напоминание на следующий месяц или закрываем запрос?`
+        ),
       };
     }
 
     if (req.segment === 'b2b') {
       return {
         id: lead.id,
-        message: `${firstName}, чтобы не потерять контекст по этапу «${lead.crmStage}» в ${crmName(req.crm)}:${advBit} сейчас удобнее пересобрать расчёт под меньший объём или пока оставляем паузу?`,
+        message: withName(
+          greetingName,
+          `по этапу «${lead.crmStage}» в ${crmName(req.crm)}.${advBit} Удобнее пересобрать расчёт по этапам или пока оставляем паузу?`
+        ),
       };
     }
 
     return {
       id: lead.id,
-      message: `${firstName}, не хочется шуметь в чате без повода.${advBit} По вашему запросу («${lead.crmStage}») подсказать свободные окна на этой неделе или пока не в планах?`,
+      message: withName(
+        greetingName,
+        `без лишнего спама по запросу («${lead.crmStage}»).${advBit} Подсказать свободные окна на этой неделе или пока не в планах?`
+      ),
     };
   });
 
@@ -306,11 +507,107 @@ function formatRuAmount(rawDigits: string): string {
 }
 
 export function runLocalSimulateTurn(req: SimulatorTurnRequest): SimulatorTurnResponse {
-  const scenario =
-    SIMULATOR_SCENARIOS.find((s) => s.id === req.scenarioId) ?? SIMULATOR_SCENARIOS[0];
+  const scenario: SimulatorScenarioConfig =
+    req.customScenario ??
+    SIMULATOR_SCENARIOS.find((s) => s.id === req.scenarioId) ??
+    SIMULATOR_SCENARIOS[0];
   const msg = req.managerMessage.trim();
   const lower = msg.toLowerCase();
   const stopMatches = detectStopPhrases(msg);
+
+  const learnedTokens = Array.from(
+    new Set(
+      [
+        ...(req.learnedContext?.winningPhrases ?? []),
+        ...(req.learnedContext?.keyFacts ?? []),
+        scenario.backstoryFacts,
+      ]
+        .join(' ')
+        .toLowerCase()
+        .split(/[^а-яёa-z0-9]+/i)
+        .filter((w) => w.length >= 5)
+    )
+  );
+  const learnedTokenHits = learnedTokens.filter((token) => lower.includes(token)).length;
+  const usedLearnedRule =
+    (req.learnedContext?.winningPhrases?.length ?? 0) > 0 && learnedTokenHits >= 2;
+  const hitLearnedAntiPattern = (req.learnedContext?.antiPatterns ?? []).find((anti) => {
+    const clean = anti.replace(/[«»"]/g, '').trim().toLowerCase();
+    return clean.length >= 4 && lower.includes(clean);
+  });
+
+  const matchedKnowledge: string[] = [];
+  if (usedLearnedRule) {
+    matchedKnowledge.push('Применён рабочий аргумент/оффер из вашей базы знаний');
+  }
+  if (hitLearnedAntiPattern) {
+    matchedKnowledge.push(`Нарушен запрет из базы: «${hitLearnedAntiPattern}»`);
+  }
+
+  const currentScore =
+    typeof req.currentScore === 'number' && Number.isFinite(req.currentScore)
+      ? Math.max(0, Math.min(100, Math.round(req.currentScore)))
+      : 50;
+
+  const clampScore = (val: number) => Math.max(0, Math.min(100, Math.round(val)));
+  const buildResponse = (
+    clientReply: string | null,
+    status: SimulatorTurnResponse['status'],
+    ropFeedback: string,
+    nextScore: number
+  ): SimulatorTurnResponse => {
+    const score = clampScore(nextScore);
+    const fbLower = ropFeedback.toLowerCase();
+
+    let tacticUsed = 'Предметный диалог';
+    if (status === 'ghosted') {
+      tacticUsed = 'Повторная ошибка / Срыв';
+    } else if (fbLower.includes('сократи до 2 предложений')) {
+      tacticUsed = 'Хороший заход, но длинно';
+    } else if (fbLower.includes('восс') && fbLower.includes('спин')) {
+      tacticUsed = 'Эмпатия (Восс) + СПИН';
+    } else if (fbLower.includes('восс') || fbLower.includes('ярлыкование')) {
+      tacticUsed = 'Тактическая эмпатия (Восс)';
+    } else if (fbLower.includes('спин')) {
+      tacticUsed = 'СПИН-вопрос (Рэкхэм)';
+    } else if (fbLower.includes('кэмп')) {
+      tacticUsed = 'Снятие давления (Кэмп)';
+    } else if (status === 'warm') {
+      tacticUsed = 'Закрытие на безопасный шаг';
+    } else if (score < currentScore) {
+      tacticUsed = fbLower.includes('стоп') || fbLower.includes('дожим')
+        ? 'Шаблонный пинг / Давление'
+        : fbLower.includes('скидк')
+          ? 'Скидка без ценности'
+          : 'Оправдание / Уход от ответа';
+    }
+
+    let clientThought = 'Посмотрю, есть ли за этими словами конкретные цифры или опять общие фразы.';
+    if (status === 'ghosted') {
+      clientThought = 'Всё понятно, опять продавливают по скрипту. Нет времени на это — закрываю чат.';
+    } else if (status === 'warm') {
+      clientThought = 'Не спорит, не навязывается и даёт понятную проверку без риска — с таким подходом можно созвониться.';
+    } else if (fbLower.includes('сократи до 2 предложений')) {
+      clientThought = 'Мысль вроде здравая, но в телефоне читать это полотно некогда.';
+    } else if (score < currentScore) {
+      clientThought = 'Очередной менеджер по методичке. Если на следующем сообщении опять начнёт давить — заблокирую.';
+    } else if (usedLearnedRule) {
+      clientThought = 'Вот это уже предметный разговор про наши условия, можно присмотреться.';
+    } else if (score >= 70) {
+      clientThought = 'Не спорит и не давит, задаёт конкретный вопрос по делу — можно раскрыть детали.';
+    }
+
+    return {
+      clientReply,
+      clientThought,
+      tacticUsed,
+      matchedKnowledge: matchedKnowledge.length > 0 ? matchedKnowledge : undefined,
+      status,
+      ropFeedback,
+      score,
+      scoreDelta: score - currentScore,
+    };
+  };
 
   const prevClientList = req.history.filter((m) => m.role === 'client').map((m) => m.text);
   const prevClientTexts = prevClientList.join('\n').toLowerCase();
@@ -324,376 +621,507 @@ export function runLocalSimulateTurn(req: SimulatorTurnRequest): SimulatorTurnRe
   const isUnused = (reply: string) =>
     !prevClientTexts.includes(reply.slice(0, 32).toLowerCase());
 
-  const hasHardStop =
-    /(?:^|[\s,!.?«"])(?:ну\s+что|алло|ау)(?=[\s,!.?»"]|$)|(?:когда\s+оплат|срочно|почему\s+молч|жду\s+ответ|последний\s+шанс|остались\s+вопросы|актуальн)/i.test(
-      lower
-    );
+  const sentences = msg
+    .split(/[.!?…]+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  const sentenceCount = sentences.length;
+  const isTooLong = msg.length > 210 || sentenceCount > 3;
 
   const lastClientMsg = [...req.history].reverse().find((m) => m.role === 'client')?.text ?? '';
+  const lastClientLower = lastClientMsg.toLowerCase();
   const clientAskedQuestion = lastClientMsg.trim().endsWith('?');
-  const isShortDirectReply = /^(да|есть|можем|делаем|конечно|ага|угу)[.!]?$/i.test(msg);
-  const isBareNumber = /^\d[\d\s]{2,9}(?:₽|руб(?:лей|\.)?|р|к)?[.!]?$/i.test(msg);
-  const isTooShortOrBroken =
-    msg.length < 10 && !(clientAskedQuestion && isShortDirectReply) && !isBareNumber;
-  const isWallOfText = msg.length > 340;
 
-  if (stopMatches.length > 0 || hasHardStop || isTooShortOrBroken || isWallOfText) {
-    let reason =
-      'Сообщение выглядит как обрывочный или шаблонный пинг без уважения ко времени собеседника.';
-    if (stopMatches.length > 0) {
-      reason = `Фраза ${stopMatches[0].phrase} — жёсткое стоп-слово: клиент сразу считывает шаблонный дожим из CRM и закрывает чат.`;
-    } else if (/актуальн/i.test(lower)) {
-      reason =
-        'Слово «актуально» звучит как автоворонка. В 2027 году заменяйте его на «в приоритете» или снимайте напряжение.';
-    } else if (isTooShortOrBroken) {
-      reason =
-        'Обрывочное сообщение без смысла и контекста: занятой человек не будет догадываться, что вы имели в виду, и просто закроет переписку.';
-    } else if (isWallOfText) {
-      reason =
-        'Длинная простыня текста: руководитель не читает трактаты в мессенджере между встречами.';
-    } else if (hasHardStop) {
-      reason =
-        'Прямой дожим и давление на чувство вины: в ответ собеседник просто перестаёт выходить на связь.';
-    }
+  const FIRST_STRIKE_MARKERS = [
+    'шаблонных пингов',
+    'клещами вытягивать',
+    'как ценник на рынке',
+    'расходы вслепую',
+    'не люблю, когда меня дожимают',
+    'смущает то, что сумму',
+    'в смете был воздух',
+    'а ответа нет',
+    'не понял обрывка',
+    'одни лозунги про опыт',
+    'сплошная вода без цифр',
+    'заканчивается папкой в стол',
+  ];
+  const prevTurnWasMistake = FIRST_STRIKE_MARKERS.some((marker) =>
+    lastClientLower.includes(marker)
+  );
 
-    return {
-      clientReply: null,
-      status: 'ghosted',
-      ropFeedback: reason,
-      scoreDelta: -20,
-    };
+  // 0. Грубое хамство или бессмысленный набор символов — сразу закрываем чат (< 40)
+  const isRude =
+    /(дурак|идиот|туп[оа]|пош[её]л|хрен|бля|сук[аи]|лох|сам[иа]?\s+виноват|ваш[иа]?\s+проблем|не\s+умничай|бред\s+нес)/i.test(
+      lower
+    );
+  const isGibberish =
+    msg.length < 2 ||
+    /^(.)\1{4,}$/i.test(msg) ||
+    !/[а-яёa-z0-9]/i.test(lower);
+
+  if (isRude || isGibberish) {
+    return buildResponse(
+      null,
+      'ghosted',
+      isRude
+        ? 'Грубость и перекладывание вины в деловой переписке мгновенно убивают доверие. Клиент закрыл диалог.'
+        : 'Бессмысленное сообщение: клиент счёл это спамом или ошибкой и закрыл чат.',
+      25
+    );
   }
 
-  // 1. Ответ одним словом («есть», «да») в ответ на вопрос клиента
-  if (clientAskedQuestion && isShortDirectReply) {
-    if (prevClientTexts.includes('клещами вытягивать')) {
-      return {
-        clientReply: null,
-        status: 'ghosted',
-        ropFeedback:
-          'Собеседник устал вытягивать из вас условия по одному слову и закрыл чат. В переписке сразу давайте суть: формат + срок + результат.',
-        scoreDelta: -20,
-      };
-    }
-    return {
-      clientReply:
-        'Ну так напишите сразу по делу: что конкретно туда входит, сколько стоит и сколько времени от нас потребуется? Не люблю клещами вытягивать.',
-      status: 'active',
-      ropFeedback:
-        'Ответ одним словом раздражает занятого клиента: вы заставляете его задавать лишние вопросы. Раскройте суть в 2 коротких предложениях.',
-      scoreDelta: -5,
-    };
-  }
-
+  // Сигналы сильного подхода (К. Восс, Д. Кэмп, СПИН, конкретика)
   const isSpinDiscovery =
     msg.includes('?') &&
-    /(сколько|какой|какая|какие|как\s+сейчас|куда|где\s+теря|средний\s+чек|заявок|обращен|лидов|этап|прошл|опыт|менеджер)/i.test(
+    /(сколько|какой|какая|какие|как\s+сейчас|куда|где\s+теря|средний\s+чек|заявок|обращен|лидов|этап|прошл|опыт|менеджер|клиент|задач|срок|бюджет)/i.test(
       lower
     );
   const isVossEmpathy =
-    /(похоже|кажется|чувству|понимаю|справедлив|логично|прав[аы]?|обжига|боитесь|опаса|страх|пережива|важно\s+не|наверняка|довери)/i.test(
+    /(похоже|кажется|чувству|понимаю|справедлив|логично|прав[аы]?|обжига|опаса|страх|пережива|важно\s+не|наверняка|довери|болит|слил|напряг|осадок|боитесь\s+(?:снова|слить|ошиб|потеря))/i.test(
       lower
     );
+  const isCampNoPressure =
+    /(пауза|не\s+в\s+приоритете|сказать\s+нет|отказаться|без\s+обязательств|не\s+навязыва|не\s+отвлека|если\s+не\s+подойд|остановимся|закроем\s+вопрос|не\s+тороп|без\s+давлен)/i.test(
+      lower
+    );
+  const addressesMoneyOrRoi =
+    /(окупа|бюджет|сумм|цифр|марж|лид|заявк|конверс|выруч|пилот|этап|минимум|недел|тест|расч[её]т|смет|бесплат|гарант|спас[её]н|возврат|разбор|аудит|\d+\s*(?:%|дн|нед|тыс|₽|руб))/i.test(
+      lower
+    );
+  const addressesTeamOrTime =
+    /(команд|менеджер|администратор|сотрудник|обуч|контрол|времени|нагруз|саботаж|за\s+вас|на\s+себя|бер[её]м|минут|часов|без\s+вашего|сами|руками|отдел|участи)/i.test(
+      lower
+    );
+  const hasNextStepProposal =
+    /(созвон|15\s*мин|10\s*(?:диалог|чат|перепис)|тест|пилот|разбор|свободн\w*\s+окн|четверг|пятниц|завтра|суббот|или\s+|удобн|формат)/i.test(
+      lower
+    );
+  const hasEasyChoice =
+    msg.includes('?') && (/(или|удобн|ближе|подойд|как\s+лучше)/i.test(lower) || msg.length >= 30);
 
-  // 2. Голая цифра («100000») или цена+срок без наполнения («1 месяц и 100000 рублей»)
-  const amountMatch = msg.match(/(\d[\d\s]{3,9}|\d+\s*(?:тыс(?:яч)?|к))\s*(?:₽|руб(?:лей|\.)?|р\b)?/i);
   const hasDeliverables =
-    /(пилот|аудит|разбор|настро|внедр|верн[её]м|лид|заяв|скрипт|обуч|сценари|сопровож|чат|менеджер|сдел|гарант)/i.test(
+    /(пилот|аудит|разбор|настро|внедр|верн[её]м|лид|заяв|скрипт|обуч|сценари|сопровож|чат|менеджер|сдел|гарант|покаж|провер|сним)/i.test(
       lower
     );
 
-  if (isBareNumber && amountMatch) {
-    const rawNum = amountMatch[1].replace(/тыс\w*|к/gi, '').trim();
-    const prettyAmount = /тыс|к/i.test(amountMatch[1])
-      ? `${rawNum} тыс.`
-      : formatRuAmount(rawNum);
-    if (prevClientTexts.includes('как ценник на рынке')) {
-      return {
-        clientReply: null,
-        status: 'ghosted',
-        ropFeedback:
-          'Вы повторно скинули голую цифру без объяснения ценности. Клиент счёл диалог пустым и закрыл чат.',
-        scoreDelta: -20,
-      };
+  // Определение явных ошибок (правило 2 промахов подряд)
+  const hasHardStop =
+    /(?:^|[\s,!.?«"])(?:ну\s+что|алло|ау)(?=[\s,!.?»"]|$)|(?:когда\s+оплат|срочно|почему\s+молч|жду\s+ответ|последний\s+шанс|остались\s+вопросы|актуальн|вы\s+подумали)/i.test(
+      lower
+    );
+  const isShortDirectReply = /^(да|есть|можем|делаем|конечно|ага|угу|ок|хорошо)[.!]?$/i.test(msg);
+  const isBareNumber = /^\d[\d\s]{2,9}(?:₽|руб(?:лей|\.)?|р|к)?[.!]?$/i.test(msg);
+  const isTooShortOrBroken =
+    msg.length < 10 && !(clientAskedQuestion && isShortDirectReply) && !isBareNumber;
+
+  const isDefensiveExcuse =
+    /(мы\s+профессионал|у\s+нас\s+\d+\s+лет|лучше\s+всех|качество\s+лучше|гарантирую\s+100%|вы\s+не\s+понял|потому\s+что\s+у\s+нас)/i.test(
+      lower
+    );
+  const isBluntPush =
+    !isVossEmpathy &&
+    !isCampNoPressure &&
+    !hasEasyChoice &&
+    /(тормоз|меша|смуща|сомнени|в\s*ч[её]м\s*(?:дело|причина|проблема)|что\s*(?:не\s+так|остановило)|почему\s+не|чего\s+жд[её]те|вам\s+не\s+нуж|надо\s+брать)/i.test(
+      lower
+    );
+  const isBareDiscount =
+    /(скидк|дешевл|уступим|подвинемся|акци[яю]|дисконт)/i.test(lower) &&
+    !/(пилот|этап|убрав|сократ|пакет|базов)/i.test(lower);
+
+  const amountMatch = msg.match(
+    /(\d[\d\s]{3,9}|\d+\s*(?:тыс(?:яч)?|к))\s*(?:₽|руб(?:лей|\.)?|р\b)?/i
+  );
+
+  // А) Стоп-слова / дожим / выученные антипаттерны
+  if (stopMatches.length > 0 || hasHardStop || hitLearnedAntiPattern) {
+    if (prevTurnWasMistake) {
+      return buildResponse(
+        null,
+        'ghosted',
+        stopMatches.length > 0
+          ? `Повторный шаблонный дожим (${stopMatches[0].phrase}): клиент устал от давления и закрыл чат.`
+          : hitLearnedAntiPattern
+            ? `Повторное нарушение правила из вашей базы («${hitLearnedAntiPattern}») — клиент закрыл диалог.`
+            : 'Вы дважды подряд надавили дежурным дожимом вместо живого диалога — клиент ушёл в игнор.',
+        Math.min(35, Math.max(15, currentScore - 18))
+      );
     }
-    return {
-      clientReply: `${prettyAmount} — цифру понял, но вы мне её как ценник на рынке кинули 🙂 Что именно за эти ${prettyAmount} рублей будет сделано в первую неделю и какой результат я увижу?`,
-      status: 'active',
-      ropFeedback:
-        'Ошибка «цена в лоб» без ценности (классика СПИН-продаж): цифра сама по себе ничего не значит, пока клиент не понял, какую боль она закрывает.',
-      scoreDelta: -5,
-    };
+
+    const phraseNote =
+      stopMatches.length > 0
+        ? `Фраза ${stopMatches[0].phrase}`
+        : hitLearnedAntiPattern
+          ? `Запрещённый приём из базы знаний («${hitLearnedAntiPattern}»)`
+          : /актуальн/i.test(lower)
+            ? 'Слово «актуально»'
+            : 'Прямой пинг';
+
+    return buildResponse(
+      'Слушайте, без шаблонных пингов — я весь в операционке. Если коротко и по делу: что предлагаете на старте без лишней воды?',
+      'active',
+      `${phraseNote} звучит как автодожим. На первый раз клиент лишь раздражённо огрызнулся — если продолжите давить или оправдываться, он закроет чат. Снимите напряжение по Воссу.`,
+      Math.min(48, Math.max(40, currentScore - 8))
+    );
   }
 
+  // Б) Спор, оправдания или допрос в лоб
+  if (isDefensiveExcuse || isBluntPush) {
+    if (prevTurnWasMistake) {
+      return buildResponse(
+        null,
+        'ghosted',
+        'Вы второй раз подряд спорите или давите вопросом в лоб вместо тактической эмпатии. Клиент прекратил общение.',
+        Math.min(35, Math.max(15, currentScore - 18))
+      );
+    }
+
+    const reply = isDefensiveExcuse
+      ? 'Одни лозунги про опыт я уже слышал от прошлых подрядчиков. Мне не регалии нужны, а понимание: что именно вы делаете в первую неделю?'
+      : /смуща/i.test(lower)
+        ? 'Смущает то, что сумму просите с порога, а понятных гарантий на старте я пока не вижу. Что конкретно покажете до оплаты?'
+        : 'Меня ничего не «тормозит» — просто не люблю, когда меня дожимают вопросами в лоб. Давайте ближе к сути: какой первый шаг без риска?';
+
+    return buildResponse(
+      reply,
+      'active',
+      isDefensiveExcuse
+        ? 'Оправдания и хвастовство вызывают отторжение. Не спорьте со скепсисом — признайте право на сомнение и переведите разговор в проверяемый шаг.'
+        : 'Вопрос в лоб звучит как допрос. Используйте ярлыкование по Крису Воссу («Похоже, был неудачный опыт...»). Повторный нажим закроет чат.',
+      Math.min(48, Math.max(40, currentScore - 8))
+    );
+  }
+
+  // В) Пустая скидка без пересборки объёма
+  if (isBareDiscount) {
+    if (prevTurnWasMistake) {
+      return buildResponse(
+        null,
+        'ghosted',
+        'Повторный торг и ошибки подряд обесценили предложение — клиент ушёл в игнор.',
+        Math.min(34, Math.max(15, currentScore - 18))
+      );
+    }
+
+    return buildResponse(
+      'Когда подрядчик сходу предлагает скидку, ощущение, что в смете был воздух. Мне не дисконт нужен, а понимание, за счёт чего это окупится.',
+      'active',
+      'Голая скидка обесценивает продукт (Challenger Sale). Уменьшайте риск за счёт короткого пилота, а не цены. Следующая ошибка закроет чат.',
+      Math.min(48, Math.max(40, currentScore - 7))
+    );
+  }
+
+  // Г) Обрывок, односложный ответ или голая цифра без ценности
+  if (isTooShortOrBroken || (clientAskedQuestion && isShortDirectReply) || (isBareNumber && amountMatch)) {
+    if (prevTurnWasMistake) {
+      return buildResponse(
+        null,
+        'ghosted',
+        'Вы второй раз подряд ответили обрывком или голой цифрой без контекста — занятой клиент закрыл переписку.',
+        Math.min(34, Math.max(15, currentScore - 18))
+      );
+    }
+
+    if (isBareNumber && amountMatch) {
+      const rawNum = amountMatch[1].replace(/тыс\w*|к/gi, '').trim();
+      const prettyAmount = /тыс|к/i.test(amountMatch[1]) ? `${rawNum} тыс.` : formatRuAmount(rawNum);
+      return buildResponse(
+        `${prettyAmount} — вы мне цифру как ценник на рынке кинули. Что именно за эти деньги сделаете в первую неделю и как я пойму, что это работает?`,
+        'active',
+        'Ошибка «цена в лоб» без наполнения: пока клиент не понял ценность первого шага, любая цифра кажется расходом. Раскройте суть в 2 предложениях.',
+        Math.min(48, Math.max(40, currentScore - 6))
+      );
+    }
+
+    if (clientAskedQuestion && isShortDirectReply) {
+      return buildResponse(
+        'Ну так напишите сразу по делу: что входит в первый шаг и сколько времени это займёт у команды? Не люблю клещами вытягивать.',
+        'active',
+        'Односложный ответ раздражает занятого собеседника. Дайте суть в 1–2 коротких предложениях и лёгкий вопрос.',
+        Math.min(48, Math.max(40, currentScore - 6))
+      );
+    }
+
+    return buildResponse(
+      'Не понял обрывка — у меня переписок десяток. Напишите в двух строках, что именно предлагаете.',
+      'active',
+      'Слишком обрывочное сообщение без смысла и контекста. Сформулируйте мысль в 1–2 понятных фразах.',
+      Math.min(46, Math.max(40, currentScore - 8))
+    );
+  }
+
+  // Д) Цена+срок без наполнения
   if (
     amountMatch &&
     !hasDeliverables &&
     !isVossEmpathy &&
     !isSpinDiscovery &&
-    msg.length < 75 &&
-    !prevClientTexts.includes('те же расходы вслепую')
+    msg.length < 75
   ) {
+    if (prevTurnWasMistake) {
+      return buildResponse(
+        null,
+        'ghosted',
+        'Вы снова озвучили бюджет без ценности и снятия риска — клиент не видит смысла продолжать.',
+        Math.min(35, Math.max(15, currentScore - 18))
+      );
+    }
+
     const rawNum = amountMatch[1].replace(/тыс\w*|к/gi, '').trim();
-    const prettyAmount = /тыс|к/i.test(amountMatch[1])
-      ? `${rawNum} тыс.`
-      : formatRuAmount(rawNum);
+    const prettyAmount = /тыс|к/i.test(amountMatch[1]) ? `${rawNum} тыс.` : formatRuAmount(rawNum);
     const termMatch = msg.match(/(\d+\s*(?:месяц\w*|недел\w*|дн\w*))/i);
     const termPrefix = termMatch ? `${termMatch[1]} и ` : '';
-    return {
-      clientReply: `${termPrefix}${prettyAmount} ₽ — услышал. Но без понимания, что конкретно вы делаете руками за этот срок и что будет, если заявок не прибавится, это выглядит как те же расходы вслепую.`,
-      status: 'active',
-      ropFeedback:
-        'Назвали срок и сумму, но не показали наполнение и снятие риска. Сначала дайте суть первого шага и точку контроля результата, а потом бюджет.',
-      scoreDelta: 0,
-    };
-  }
 
-  // 3. Вопрос в лоб / допрос («что смущает», «что тормозит»)
-  const isBluntPush =
-    /(тормоз|меша|боитесь|смуща|сомнени|в\s*ч[её]м\s*(?:дело|причина|проблема)|что\s*(?:не\s+так|остановило)|почему\s+не|чего\s+жд[её]те|вам\s+не\s+нуж|надо\s+брать|качество\s+лучше|мы\s+профессионал)/i.test(
-      lower
+    return buildResponse(
+      `${termPrefix}${prettyAmount} ₽ — услышал. Но без понимания, что входит в эту сумму и за какой конкретный результат вы отвечаете, это расходы вслепую.`,
+      'active',
+      'Назвали бюджет и срок, но не показали наполнение и точку контроля результата. Приземлите следующий шаг.',
+      Math.min(48, Math.max(42, currentScore - 5))
     );
-  if (isBluntPush) {
-    const alreadyPushed =
-      prevClientTexts.includes('не люблю, когда меня дожимают') ||
-      prevClientTexts.includes('смущает то');
-    if (alreadyPushed) {
-      return {
-        clientReply: null,
-        status: 'ghosted',
-        ropFeedback:
-          'Вы повторно надавили в больную точку вместо тактической эмпатии (по Крису Воссу). Диалог закрыт.',
-        scoreDelta: -20,
-      };
-    }
-    return {
-      clientReply: /смуща/i.test(lower)
-        ? 'Смущает то, что сумму просите с порога, а я пока не вижу ни понимания нашей специфики, ни защиты от очередного слива бюджета. Прошлые подрядчики так же красиво заходили.'
-        : 'Меня ничего не «тормозит» — просто не люблю, когда меня дожимают вопросами в лоб. У нас уже были подрядчики, которые обещали рост, а по факту съели время и бюджет.',
-      status: 'active',
-      ropFeedback:
-        'Вопрос в лоб («что смущает / тормозит») звучит как допрос. Вместо него используйте ярлыкование по Крису Воссу: «Похоже, был негативный опыт с подрядчиками...»',
-      scoreDelta: -10,
-    };
   }
 
-  // 4. Пустая скидка без пересборки объёма
-  const isBareDiscount =
-    /(скидк|дешевл|уступим|подвинемся|акци[яю])/i.test(lower) &&
-    !/(пилот|этап|убрав|сократ|пакет|базов)/i.test(lower);
-  if (isBareDiscount && !prevClientTexts.includes('в смете был воздух')) {
-    return {
-      clientReply:
-        'Когда подрядчик сходу предлагает скидку, у меня ощущение, что изначально в смете был воздух. Мне не скидка нужна, а понимание, за счёт чего это окупится.',
-      status: 'active',
-      ropFeedback:
-        'Голая скидка обесценивает ваш продукт (правило Challenger Sale). Снижайте порог входа за счёт сокращения первого шага (пилота), а не дисконта.',
-      scoreDelta: -5,
-    };
-  }
-
-  // 5. Преждевременный призыв на созвон
-  const isPrematureCall =
-    /(созвон|поговорим\s+голосом|наберу|звонок|встреч)/i.test(lower) &&
-    userTurnsSoFar === 0 &&
-    !prevClientTexts.includes('отгрузками');
-  if (isPrematureCall) {
-    return {
-      clientReply:
-        'На созвоны по полчаса у меня времени нет — проще здесь в двух строках прочитать. Что конкретно вы предлагаете сделать на первом шаге и сколько это требует нашего участия?',
-      status: 'active',
-      ropFeedback:
-        'Время клиента дороже денег: звать на созвон до того, как возник интерес в чате — частая ошибка. Сначала дайте пользу текстом.',
-      scoreDelta: 0,
-    };
-  }
-
-  // 6. Реакция на абстрактную «аналитику» или «общий рост прибыли»
-  if (
-    /(аналитик|аудит|диагностик|изуч\w*\s+бизнес)/i.test(lower) &&
-    !/(пилот|недел|дн|%|\d+|бесплат|без\s+доступ)/i.test(lower) &&
-    !prevClientTexts.includes('пылится в папке')
-  ) {
-    return {
-      clientReply:
-        '«Аналитика бизнеса» звучит красиво, но обычно это месяц переписок, куча таблиц от меня и отчёт на 40 слайдов, который потом пылится в папке. Сколько моих часов это заберёт и что изменится уже через неделю?',
-      status: 'active',
-      ropFeedback:
-        'Слова «аналитика» и «аудит» пугают долгой вознёй. Уточните формат (по книге The Mom Test): разбор 5–10 ваших переписок за 1 день без отрыва от работы.',
-      scoreDelta: 5,
-    };
-  }
-
-  if (
-    /(общий\s+рост|рост\s+прибыл|рост\s+выручк|увелич\w*\s+продаж|больше\s+денег|поднимем\s+прибыл)/i.test(
-      lower
-    ) &&
-    !/(возврат|конверс|зависл|пилот|\d+\s*(?:%|дн|нед|тыс|₽))/i.test(lower) &&
-    !prevClientTexts.includes('закупки, и сезон')
-  ) {
-    return {
-      clientReply:
-        '«Рост прибыли» мне каждые вторые подрядчики обещают 🙂 На прибыль влияют и закупки, и сезон. За какую конкретную цифру вы отвечаете руками — возврат зависших лидов, конверсию или скорость ответа?',
-      status: 'active',
-      ropFeedback:
-        'Предприниматель не верит абстрактному «росту прибыли». Приземлите выгоду в конкретный рычаг: возврат молчащих сделок из CRM или рост записи.',
-      scoreDelta: 0,
-    };
-  }
-
-  // 7. Книжные приёмы: СПИН-вопросы / Тактическая эмпатия (Восс) / Право на отказ (Кэмп)
-  const isCampNoPressure =
-    /(пауза|не\s+в\s+приоритете|сказать\s+нет|отказаться|без\s+обязательств|не\s+навязыва|не\s+отвлека|если\s+не\s+подойд|остановимся|закроем\s+вопрос)/i.test(
-      lower
-    );
-
-  const addressesMoneyOrRoi =
-    /(окупа|бюджет|сумм|цифр|марж|лид|заявк|конверс|выруч|пилот|этап|минимум|недел|тест|расч[её]т|смет|бесплат|гарант|спас[её]н|возврат|\d+\s*(?:%|дн|нед|тыс|₽|руб))/i.test(
-      lower
-    );
-  const addressesTeamOrTime =
-    /(команд|менеджер|администратор|сотрудник|обуч|контрол|времени|нагруз|саботаж|за\s+вас|на\s+себя|бер[её]м|минут|часов|без\s+вашего|сами|руками)/i.test(
-      lower
-    );
-  const hasEasyChoice = msg.includes('?') && (/(или|удобн|ближе|подойд)/i.test(lower) || msg.length >= 35);
-
+  // Проверка качества хода
   const strengthScore =
     (addressesMoneyOrRoi ? 1 : 0) +
     (addressesTeamOrTime ? 1 : 0) +
     (isVossEmpathy || isCampNoPressure ? 1 : 0) +
-    (isSpinDiscovery || hasEasyChoice ? 1 : 0);
+    (isSpinDiscovery || hasEasyChoice || hasNextStepProposal ? 1 : 0) +
+    (usedLearnedRule ? 1 : 0);
 
-  // Реакция по СПИН: клиент открывает реальные цифры своего бизнеса!
-  if (isSpinDiscovery && isUnused(scenario.discoveryReply)) {
-    return {
-      clientReply: scenario.discoveryReply,
-      status: 'active',
-      ropFeedback:
-        'Сильный СПИН-вопрос (Нил Рэкхэм): вместо навязывания решения вы спросили о реальной картине, и клиент сам раскрыл свои цифры и потери.',
-      scoreDelta: 15,
-    };
+  const learnedSuffix = usedLearnedRule
+    ? ' Плюс: вы точно применили формулировку из загруженной базы знаний компании!'
+    : '';
+
+  // Е) Абстрактные обещания или полный игнор вопроса клиента без сильного приёма
+  const isAbstractPromise =
+    /(общий\s+рост|рост\s+прибыл|рост\s+выручк|увелич\w*\s+продаж|больше\s+денег|поднимем\s+прибыл|аналитик|диагностик)/i.test(
+      lower
+    ) &&
+    !addressesMoneyOrRoi &&
+    !isSpinDiscovery &&
+    !isVossEmpathy &&
+    !isCampNoPressure;
+
+  if (isAbstractPromise) {
+    if (prevTurnWasMistake) {
+      return buildResponse(
+        null,
+        'ghosted',
+        'Сплошная вода вместо конкретных цифр и шагов два раза подряд — клиент закрыл диалог.',
+        Math.min(35, Math.max(15, currentScore - 18))
+      );
+    }
+
+    return buildResponse(
+      /аналитик|диагностик/i.test(lower)
+        ? '«Аналитика» обычно тянется месяц и заканчивается папкой в стол. Сколько моих часов это заберёт и что увидим через неделю?'
+        : 'Сплошная вода без цифр — про «рост прибыли» говорят все подрядчики. За какой конкретный показатель вы отвечаете и с чего предлагаете начать?',
+      'active',
+      'Собственник не верит общим лозунгам. Замените абстракции на конкретный проверяемый шаг (расчёт, аудит или короткий пилот) и уточните его ситуацию.',
+      Math.min(48, Math.max(42, currentScore - 6))
+    );
   }
 
-  // Реакция на тактическую эмпатию по Крису Воссу
-  if (isVossEmpathy && !addressesMoneyOrRoi && isUnused(scenario.empathyReply)) {
-    return {
-      clientReply: scenario.empathyReply,
-      status: 'active',
-      ropFeedback:
-        'Точное «ярлыкование» по Крису Воссу: вы назвали скрытую эмоцию собеседника, и он перестал защищаться. Теперь предложите безопасный первый микро-шаг.',
-      scoreDelta: 15,
-    };
+  // Преждевременный звонок в самом начале до выявления боли
+  if (
+    /(созвон|поговорим\s+голосом|наберу|звонок|встреч)/i.test(lower) &&
+    userTurnsSoFar === 0 &&
+    !isVossEmpathy &&
+    !isSpinDiscovery &&
+    !addressesMoneyOrRoi
+  ) {
+    return buildResponse(
+      'На созвоны по полчаса сейчас времени нет — проще здесь в 2 строчках. Что конкретно предлагаете на первом шаге и сколько участия от нас нужно?',
+      'active',
+      'Рано звать на созвон с первого сообщения, пока клиент не увидел интерес. Сначала снимите напряжение и покажите формат в чате.',
+      Math.max(48, Math.min(58, currentScore + 2))
+    );
   }
 
-  // Реакция на «Право на отказ» по Джиму Кэмпу
-  if (isCampNoPressure && !addressesMoneyOrRoi && isUnused(scenario.noPressureReply)) {
-    return {
-      clientReply: scenario.noPressureReply,
-      status: 'active',
-      ropFeedback:
-        'Отличный приём Джима Кэмпа («Сначала скажите нет»): вы убрали давление и разрешили отказ, поэтому клиент перестал прятаться за тишиной.',
-      scoreDelta: 15,
-    };
+  // Игнор прямого вопроса клиента при отсутствии эмпатии/СПИН/конкретики
+  if (clientAskedQuestion && strengthScore === 0 && !hasDeliverables) {
+    if (prevTurnWasMistake) {
+      return buildResponse(
+        null,
+        'ghosted',
+        'Вы повторно проигнорировали прямой вопрос клиента — он посчитал диалог бессмысленным и закрыл чат.',
+        Math.min(34, Math.max(15, currentScore - 18))
+      );
+    }
+
+    return buildResponse(
+      'Я вам прямой вопрос задал, а ответа нет — опять общие фразы. Если коротко: как именно вы страхуете от рисков и переплаты?',
+      'active',
+      'Игнорировать вопрос клиента в переписке нельзя. Коротко ответьте на его сомнение и переведите в лёгкий вопрос.',
+      Math.min(47, Math.max(40, currentScore - 8))
+    );
   }
 
-  // Ход 1 (первый сильный заход по делу)
-  if (userTurnsSoFar === 0 && strengthScore >= 2 && isUnused(scenario.firstGoodTurnReply)) {
-    return {
-      clientReply: scenario.firstGoodTurnReply,
-      status: 'active',
-      ropFeedback: `Хорошее начало (${scenario.methodology}): вы сбили напряжение и не ушли в оправдания. Теперь снимите главный риск из его ответа.`,
-      scoreDelta: 15,
-    };
+  // Ж) Хороший заход по смыслу (эмпатия / СПИН / Кэмп / конкретика), НО слишком длинно (> 210 симв. или > 3 предл.)
+  const isGoodMeaning = strengthScore >= 1 || hasDeliverables;
+  if (isTooLong && isGoodMeaning) {
+    const lowerDiscovery =
+      scenario.discoveryReply.charAt(0).toLowerCase() + scenario.discoveryReply.slice(1);
+    const longClientReply = isUnused('Короче, по делу — нет времени полотна читать')
+      ? isSpinDiscovery
+        ? `Короче, по делу — нет времени полотна читать, но по сути так: ${lowerDiscovery}`
+        : 'Короче, по делу — нет времени полотна читать. Мысль понял, с чего предлагаете начать на этой неделе в 2 словах?'
+      : 'Опять простыня текста — я на бегу между встречами. Ответьте в одном-двух предложениях: какой формат теста и сколько времени от нас нужно?';
+
+    const cappedLongScore = Math.max(65, Math.min(75, userTurnsSoFar === 0 ? 69 : 73));
+    return buildResponse(
+      longClientReply,
+      'active',
+      'Хороший заход по смыслу, но сократи до 2 предложений — в мессенджере длинные тексты режут конверсию.',
+      cappedLongScore
+    );
   }
 
-  // Проверка закрытия ключевых страхов собственника в истории
+  // Накопление контекста по истории диалога для правила 3–4 раундов
   const coveredTeam =
     addressesTeamOrTime ||
     prevManagerTexts.some((t) =>
-      /(команд|менеджер|администратор|контрол|времени|нагруз|минут|бер[её]м|сами)/i.test(t)
+      /(команд|менеджер|администратор|контрол|времени|нагруз|минут|бер[её]м|сами|отдел|участи)/i.test(
+        t
+      )
     );
   const coveredRoi =
     addressesMoneyOrRoi ||
     prevManagerTexts.some((t) =>
-      /(окупа|пилот|цифр|лид|смет|этап|тест|конверс|возврат|гарант|базов)/i.test(t)
+      /(окупа|пилот|цифр|лид|смет|этап|тест|конверс|возврат|гарант|базов|разбор|аудит)/i.test(t)
     );
 
-  const hadFriction =
-    prevClientTexts.includes('не люблю') ||
-    prevClientTexts.includes('смущает то') ||
-    prevClientTexts.includes('клещами вытягивать') ||
-    prevClientTexts.includes('в смете был воздух') ||
-    prevClientTexts.includes('отгрузками');
+  // РАУНД 1 (userTurnsSoFar === 0): НИКОГДА не ставим warm сразу — минимум 3–4 раунда!
+  if (userTurnsSoFar === 0) {
+    const r1Score = Math.max(72, Math.min(79, currentScore + (usedLearnedRule ? 26 : 24)));
 
-  const enoughDepth = userTurnsSoFar >= 1 || prevClientList.length >= 3;
+    if (isSpinDiscovery && isUnused(scenario.discoveryReply)) {
+      return buildResponse(
+        scenario.discoveryReply,
+        'active',
+        (isVossEmpathy
+          ? 'Отличный старт: вы сняли напряжение по Воссу и задали точный СПИН-вопрос — клиент раскрыл реальные цифры. На следующем шаге предложите лёгкий тест без риска.'
+          : 'Сильный СПИН-вопрос (Нил Рэкхэм): клиент сам назвал свои цифры и потери. Теперь покажите безопасный пилот и снимите страх по времени.') +
+          learnedSuffix,
+        r1Score
+      );
+    }
 
-  if (
-    enoughDepth &&
-    ((!hadFriction && coveredTeam && coveredRoi && strengthScore >= 2) ||
-      (userTurnsSoFar >= 2 && (coveredRoi || coveredTeam) && strengthScore >= 2))
-  ) {
-    return {
-      clientReply: scenario.warmReply,
-      status: 'warm',
-      ropFeedback: `Отличная многоходовка (${scenario.methodology}): вы выдержали темп живого диалога, сняли страхи по бюджету и нагрузке и перевели клиента к конкретному шагу без дожима.`,
-      scoreDelta: 25,
-    };
+    if (isVossEmpathy && isUnused(scenario.empathyReply)) {
+      return buildResponse(
+        scenario.empathyReply,
+        'active',
+        'Точное «ярлыкование» по Крису Воссу: вы назвали скрытую эмоцию собеседника, и он перестал защищаться. Теперь задайте 1 короткий СПИН-вопрос о потерях.' +
+          learnedSuffix,
+        r1Score
+      );
+    }
+
+    if (isCampNoPressure && isUnused(scenario.noPressureReply)) {
+      return buildResponse(
+        scenario.noPressureReply,
+        'active',
+        'Хороший приём Джима Кэмпа («Сначала скажите нет»): вы убрали давление и вернули клиента в диалог. Уточните масштаб проблемы одним коротким вопросом.' +
+          learnedSuffix,
+        r1Score
+      );
+    }
+
+    return buildResponse(
+      scenario.firstGoodTurnReply,
+      'active',
+      `Хорошее начало (${scenario.methodology}): без оправданий и давления. Закройте сомнение из ответа клиента и переведите к конкретным цифрам.${learnedSuffix}`,
+      Math.max(70, Math.min(77, currentScore + (usedLearnedRule ? 24 : 22)))
+    );
   }
 
-  // Если остался страх по команде/времени
-  if (strengthScore >= 2 && !coveredTeam && isUnused(scenario.teamFearReply)) {
-    return {
-      clientReply: scenario.teamFearReply,
-      status: 'active',
-      ropFeedback:
-        'По деньгам клиент вас услышал, но теперь проверяет нагрузку на команду и собственное время. Покажите, что запуск не парализует отдел.',
-      scoreDelta: 15,
-    };
+  // РАУНД 2 (userTurnsSoFar === 1): продолжаем раскрытие боли / проверку нагрузки на команду (ещё active!)
+  if (userTurnsSoFar === 1) {
+    const r2Score = Math.max(
+      76,
+      Math.min(86, currentScore < 65 ? currentScore + 32 : currentScore + 10)
+    );
+
+    if (isSpinDiscovery && isUnused(scenario.discoveryReply)) {
+      return buildResponse(
+        scenario.discoveryReply,
+        'active',
+        'Точный СПИН-вопрос в развитии диалога: клиент открыл узкое горлышко бизнеса. Осталось показать безопасный мини-шаг без нагрузки на команду.',
+        r2Score
+      );
+    }
+
+    if (!coveredTeam && isUnused(scenario.teamFearReply)) {
+      return buildResponse(
+        scenario.teamFearReply,
+        'active',
+        'Отличный темп! Клиент перешёл к главному барьеру — боится нагрузки на команду и потери времени. Покажите, что запуск пройдёт без отрыва отдела, и предложите лёгкий шаг.',
+        r2Score
+      );
+    }
+
+    if (isUnused(scenario.firstGoodTurnReply)) {
+      return buildResponse(
+        scenario.firstGoodTurnReply,
+        'active',
+        'Хороший короткий ход — диалог стал предметным. Ответьте на ключевой риск по результату и предложите безопасный первый шаг (тест или 15-мин разбор).',
+        r2Score
+      );
+    }
+
+    return buildResponse(
+      'Ок, по формату уже яснее. Только один момент перед решением: если за первую неделю не увидим откликов — мы ничем не связаны и просто расходимся?',
+      'active',
+      'Вы почти довели клиента до согласия! Снимите последний риск («без привязки / тест на малом объёме») и дайте выбор «А или Б».',
+      r2Score
+    );
   }
 
-  // Финальная проверка риска/гарантии перед «warm»
-  if (strengthScore >= 2 && isUnused('Тогда последний вопрос перед решением')) {
-    return {
-      clientReply:
-        'Понятно, уже ближе к делу. Тогда последний вопрос перед стартом: если за первую неделю мы не увидим сдвигов в ответах клиентов — на чём мы расходимся?',
-      status: 'active',
-      ropFeedback:
-        'Вы в одном шаге от согласия! Закройте риск («без привязки / стоп в любой момент») и предложите лёгкий выбор «А или Б».',
-      scoreDelta: 15,
-    };
+  // РАУНД 3+ (userTurnsSoFar >= 2): переводим в warm, если закрыты ключевые риски / предложен шаг; иначе ведём к 4-му раунду
+  const readyToClose =
+    (hasNextStepProposal || hasEasyChoice || (coveredRoi && coveredTeam) || userTurnsSoFar >= 3) &&
+    strengthScore >= 1;
+
+  if (readyToClose) {
+    const finalWarmScore = Math.max(
+      88,
+      Math.min(95, currentScore < 75 ? currentScore + 22 : currentScore + 10)
+    );
+
+    return buildResponse(
+      scenario.warmReply,
+      'warm',
+      `Блестящая многоходовка за ${userTurnsSoFar + 1} раунда (${scenario.methodology}): вы без дожима сняли напряжение, вскрыли боль короткими сообщениями и договорились о безопасном следующем шаге.`,
+      finalWarmScore
+    );
   }
 
-  // Эскалация при повторяющейся «воде» без повторения фраз
-  if (prevClientTexts.includes('второй раз уходите от конкретики')) {
-    return {
-      clientReply: null,
-      status: 'ghosted',
-      ropFeedback:
-        'Вы несколько раз ответили общими фразами без цифр, сроков и понятного первого шага — собеседник потерял интерес и закрыл чат.',
-      scoreDelta: -20,
-    };
+  // Если на 3-м раунде ещё не было финального шага или не закрыта команда — даём мягкий переход на 4-й раунд
+  if (!coveredTeam && isUnused(scenario.teamFearReply)) {
+    return buildResponse(
+      scenario.teamFearReply,
+      'active',
+      'Хорошо держите разговор! Снимите опасение по времени команды и сразу предложите 2 удобных варианта старта (А или Б).',
+      Math.max(80, Math.min(85, currentScore + 6))
+    );
   }
 
-  const firstVagueLine =
-    'Слушайте, пока всё как-то вокруг да около. Если по-простому: что именно вы делаете в первые 5 дней без лишних затрат моего времени и какой там вход?';
-  if (isUnused(firstVagueLine) && !prevClientTexts.includes('пылится в папке') && !prevClientTexts.includes('закупки, и сезон')) {
-    return {
-      clientReply: firstVagueLine,
-      status: 'active',
-      ropFeedback:
-        'Не хватило фактуры: дайте 3 вещи — формат пилота (например, 10 диалогов / 7 дней), минимальное участие команды и лёгкий вопрос.',
-      scoreDelta: 0,
-    };
+  if (isUnused('Только один момент перед решением')) {
+    return buildResponse(
+      'Логику понял. На старте мне нужен минимальный риск: сколько именно времени это займёт и с какого дня посмотрим первые результаты?',
+      'active',
+      'Клиент готов к шагу! Дайте 1–2 конкретных варианта (например, разбор 10 переписок завтра или 15-минутный созвон в четверг) — и закроете сделку в warm.',
+      Math.max(81, Math.min(86, currentScore + 6))
+    );
   }
 
-  return {
-    clientReply:
-      'Вы второй раз уходите от конкретики. Мне некогда вытягивать условия: напишите прямо в 2 строчках — формат пилота, срок, бюджет входа и что нужно от моей команды, иначе закрываем вопрос.',
-    status: 'active',
-    ropFeedback:
-      'Терпение клиента на исходе! Прекратите общие формулировки — распишите короткий пилот с понятным сроком, ценой/условием и нулевой нагрузкой на отдел.',
-    scoreDelta: -10,
-  };
+  return buildResponse(
+    scenario.warmReply,
+    'warm',
+    `Отличная серия коротких ходов (${scenario.methodology}): клиент получил ответы без давления и сам пошёл на следующий шаг.`,
+    Math.max(86, Math.min(94, currentScore + 8))
+  );
 }
 
 export function runLocalTeamSummary(req: TeamSummaryRequest): TeamSummaryResult {
@@ -711,4 +1139,278 @@ export function runLocalTeamSummary(req: TeamSummaryRequest): TeamSummaryResult 
     scriptFix:
       'Добавить в скрипт правило 5 секунд: вместо «Удалось посмотреть КП?» писать «Чтобы не перегружать: сейчас ближе запуск с пилота или ставим задачу на паузу до следующего месяца?»',
   };
+}
+
+function cleanSnippet(line: string, maxLen = 140): string {
+  const cleaned = line
+    .replace(/^\s*(?:клиент|покупатель|заказчик|лид|менеджер|оператор|продавец|я|вы|ответ|оффер|скрипт|возражение|нельзя|запрещено|стоп)\s*(?:\([^)]+\))?\s*[:\-—]\s*/i, '')
+    .replace(/^[-*•\d.)]+\s*/, '')
+    .trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${truncateAtWord(cleaned, maxLen - 1)}…`;
+}
+
+export function runLocalLearnMaterial(req: LearnMaterialRequest): LearnMaterialResponse {
+  const text = req.text.trim();
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => stripTimestamp(l.trim()))
+    .filter((l) => l.length > 0);
+
+  const clientName = extractClientName(text);
+
+  const parsedTurns: SimulatorMessage[] = [];
+  for (const line of lines) {
+    const managerMatch = line.match(
+      /^(?:менеджер|оператор|продавец|роп|я)(?:\s+[А-ЯЁA-Z][а-яёa-z]+)?(?:\s*\([^)]+\))?\s*[:\-—]\s*(.+)$/i
+    );
+    if (managerMatch?.[1]) {
+      parsedTurns.push({ role: 'manager', text: managerMatch[1].trim() });
+      continue;
+    }
+
+    const clientMatch = line.match(/^(?:клиент|покупатель|заказчик|лид)\s*(?:\([^)]+\))?\s*[:\-—]\s*(.+)$/i);
+    if (clientMatch?.[1]) {
+      parsedTurns.push({ role: 'client', text: clientMatch[1].trim() });
+      continue;
+    }
+
+    const namedClientMatch = line.match(/^([А-ЯЁ][а-яё]{2,18})\s*:\s*(.+)$/);
+    if (
+      namedClientMatch?.[1] &&
+      namedClientMatch?.[2] &&
+      !['Ответ', 'Оффер', 'Скрипт', 'Правило', 'Нельзя', 'Запрещено', 'Возражение', 'Отличие'].includes(
+        namedClientMatch[1]
+      )
+    ) {
+      parsedTurns.push({ role: 'client', text: namedClientMatch[2].trim() });
+    }
+  }
+
+  const resolvedKind =
+    req.kind === 'auto'
+      ? parsedTurns.length >= 2
+        ? 'dialogue'
+        : 'script'
+      : req.kind;
+
+  // Извлечение цифр, сроков и офферов (keyFacts)
+  const factSentences = text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => stripTimestamp(s.trim()))
+    .filter(
+      (s) =>
+        s.length >= 10 &&
+        /(\d+(?:[.,]\d+)?\s*(?:₽|руб|тыс|млн|млрд|к\b|%|дн|нед|мес|час|мин|мм)|бесплат|гарант|пилот|этап|договор|смет|оффер|под\s+ключ|гост)/i.test(
+          s
+        )
+    );
+  const keyFacts =
+    factSentences.slice(0, 3).map((s) => stripLabelPrefix(cleanSnippet(s, 110))).join(' · ') ||
+    stripLabelPrefix(cleanSnippet(lines[0] ?? text, 140));
+
+  // Извлечение возражений
+  const rawObjections: string[] = [];
+  for (const turn of parsedTurns) {
+    if (
+      turn.role === 'client' &&
+      turn.text.length >= 8 &&
+      /(дорог|подума|дешев|конкурент|срок|долго|партн|руковод|опыт|слил|не\s+нуж|некогда|сомнева|боюсь|скрыт|перезвон|позже|непонят|\?)/i.test(
+        turn.text
+      )
+    ) {
+      rawObjections.push(cleanSnippet(turn.text, 120));
+    }
+  }
+  for (const line of lines) {
+    const condMatch = line.match(/^(?:если|когда)\s+(.+?)\s*[—\-]\s*(.+)$/i);
+    if (condMatch?.[1]) {
+      rawObjections.push(cleanSnippet(condMatch[1], 120));
+      continue;
+    }
+    if (/^(?:возражен|барьер|клиент\s+говорит)/i.test(line)) {
+      const beforeAnswer = line.split(/\s*[—\-]\s*(?:ответ|говорить|решение)\s*[:\-—]/i)[0] ?? line;
+      rawObjections.push(cleanSnippet(beforeAnswer, 120));
+    }
+  }
+  if (rawObjections.length === 0) {
+    const clientFirst = parsedTurns.find((t) => t.role === 'client')?.text;
+    if (clientFirst) rawObjections.push(cleanSnippet(clientFirst, 120));
+  }
+  const objections = Array.from(new Set(rawObjections)).slice(0, 4);
+
+  // Извлечение сильных фраз и приёмов
+  const rawWinning: string[] = [];
+  for (const line of lines) {
+    const condMatch = line.match(/^(?:если|когда)\s+(.+?)\s*[—\-]\s*(.+)$/i);
+    if (condMatch?.[2] && detectStopPhrases(condMatch[2]).length === 0) {
+      const rightSide = condMatch[2]
+        .replace(/^(?:не\s+спорить|не\s+оправдываться)[,.\s—\-]*/i, '')
+        .replace(/^(?:ответ|говорить|решение)\s*[:\-—]\s*/i, '')
+        .trim();
+      const cleanedCond = cleanSnippet(rightSide, 150);
+      if (cleanedCond.length >= 12) rawWinning.push(cleanedCond);
+      continue;
+    }
+
+    const inlineAnswerMatch = line.match(/[—\-]\s*(?:ответ|говорить|решение)\s*[:\-—]\s*(.+)$/i);
+    if (inlineAnswerMatch?.[1] && detectStopPhrases(inlineAnswerMatch[1]).length === 0) {
+      const cleanedAnswer = stripLabelPrefix(cleanSnippet(inlineAnswerMatch[1], 150));
+      if (cleanedAnswer.length >= 12) rawWinning.push(cleanedAnswer);
+      continue;
+    }
+
+    const isMarkedGood = /^(?:ответ|удачн|оффер|говорить|лучше|скрипт|аргумент|при[её]м|главное\s+отличие|отличие)\s*[:\-—]/i.test(line);
+    const isGoodManagerTurn =
+      /^(?:менеджер|оператор|продавец|роп|я)(?:\s+[А-ЯЁA-Z][а-яёa-z]+)?\s*[:\-—]/i.test(line) &&
+      /(понима|похоже|пилот|этап|бесплат|гарант|вариант|или\s+|разбор|тест|без\s+обяз|провер|свер)/i.test(line);
+    const isGoodSentence =
+      !isMarkedGood &&
+      !isGoodManagerTurn &&
+      /(оффер|гарант|бесплат|пилот|этап|фиксац|без\s+скрыт|выезд|замер|свер)/i.test(line) &&
+      detectStopPhrases(line).length === 0;
+
+    if ((isMarkedGood || isGoodManagerTurn || isGoodSentence) && detectStopPhrases(line).length === 0) {
+      const cleaned = stripLabelPrefix(cleanSnippet(line, 150));
+      if (cleaned.length >= 12) rawWinning.push(cleaned);
+    }
+  }
+  const winningPhrases = Array.from(new Set(rawWinning)).slice(0, 4);
+
+  // Извлечение антипаттернов
+  const rawAnti: string[] = detectStopPhrases(text).map((s) => s.phrase.replace(/[«»"?.,!]/g, '').trim());
+  for (const line of lines) {
+    if (/^(?:нельзя|запрещено|ошибка|стоп|минус)\s*[:\-—]/i.test(line)) {
+      const body = cleanSnippet(line, 160);
+      const parts = body
+        .split(/[,;]+/)
+        .map((p) =>
+          p
+            .replace(/^(?:говорить|писать|использовать|упоминать|фраза|слово)\s+/i, '')
+            .replace(/[«»"?.,!]+$/g, '')
+            .replace(/^[«»"]+/g, '')
+            .trim()
+        )
+        .filter((p) => p.length >= 4);
+      rawAnti.push(...parts);
+    }
+  }
+  const antiPatterns = Array.from(new Set(rawAnti)).slice(0, 5);
+
+  // Формирование заголовка
+  const baseFirstLine = (lines[0] ?? text).replace(/^скрипт(?:\s+продаж)?\s*[:\-—]?\s*/i, '');
+  const rawTopicSource = stripLabelPrefix(cleanSnippet(baseFirstLine, 64))
+    .replace(/\s*\([^)]+\)\s*$/, '')
+    .replace(/[:.!?]+$/, '')
+    .trim();
+  const topicSource = truncateAtWord(rawTopicSource, 48);
+  const title =
+    topicSource.length >= 6
+      ? topicSource.charAt(0).toUpperCase() + topicSource.slice(1)
+      : `${resolvedKind === 'script' ? 'Скрипт' : 'Беседа'} (${req.segment.toUpperCase()})`;
+
+  const priceRegex = /(\d+(?:[.,]\d+)?\s*(?:₽|руб\w*|тыс\w*|млн|млрд|к\b))/i;
+  const priceMatch = text.match(priceRegex);
+  const priceHint = priceMatch?.[1] ? priceMatch[1].trim() : null;
+  const objectionPriceMatch = objections[0]?.match(priceRegex);
+  const objectionPriceHint = objectionPriceMatch?.[1] ? objectionPriceMatch[1].trim() : null;
+  const mainBarrier = objections[0]
+    ? (/^(?:жмут|дорог|цена|бюджет)/i.test(objections[0])
+        ? `Слушайте, у нас есть вариант дешевле (${objectionPriceHint ?? 'процентов на 20 ниже'}). Почему такая разница в цене?`
+        : objections[0])
+    : 'Дороговато выходит, да и у конкурентов дешевле предлагают. В чём реальная разница?';
+  const clientLabelName = clientName ?? (req.segment === 'b2b' ? 'собственник' : 'клиент');
+
+  let initialHistory: SimulatorMessage[];
+  if (resolvedKind === 'dialogue' && parsedTurns.length >= 2) {
+    const firstTurns = parsedTurns.slice(0, 3);
+    const hasClientAtEnd = firstTurns[firstTurns.length - 1]?.role === 'client';
+    initialHistory = hasClientAtEnd
+      ? firstTurns
+      : [
+          ...firstTurns.slice(0, 2),
+          {
+            role: 'client',
+            text: objections[0] ?? 'Пока сомневаюсь — объясните проще, в чём выгода на старте?',
+          },
+        ];
+  } else {
+    initialHistory = [
+      {
+        role: 'manager',
+        text: priceHint
+          ? `Добрый день! По вашему запросу расчёт готов — от ${priceHint}. Когда удобно запускаться?`
+          : 'Добрый день! Подготовили расчёт под вашу задачу. Когда удобно стартовать?',
+      },
+      {
+        role: 'client',
+        text: mainBarrier,
+      },
+    ];
+  }
+
+  const learnedId = `learned_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const pricePhrase = priceHint ? `сумме ${priceHint}` : 'названной цене';
+  const cleanWinningForWarm = winningPhrases[0]
+    ? truncateAtWord(
+        winningPhrases[0]
+          .replace(/\s*\(([^)]+)\)/g, ' — $1')
+          .replace(/[()]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
+        85
+      )
+        .replace(/[.!?]+$/, '')
+        .trim()
+    : '';
+  const scenario: SimulatorScenarioConfig = {
+    id: learnedId,
+    label: `${resolvedKind === 'script' ? 'Скрипт' : 'Беседа'}: ${title}`,
+    methodology: `Обучено на вашем ${resolvedKind === 'script' ? 'скрипте' : 'диалоге'}`,
+    profile: `${clientName ? `${clientName}, ` : ''}${clientLabelName} из загруженного ${resolvedKind === 'script' ? 'скрипта' : 'диалога'} (${req.segment.toUpperCase()}). Контекст: ${truncateAtWord(keyFacts, 120)}.`,
+    backstoryFacts: `${keyFacts}${objections.length > 0 ? ` | Барьеры: ${objections.join('; ')}` : ''}`,
+    initialRopHint: winningPhrases[0]
+      ? `Опирайтесь на сильный заход из вашего материала («${truncateAtWord(winningPhrases[0], 90)}»), но подайте его в 1–2 коротких фразах с лёгким вопросом.`
+      : `Снимите ключевой барьер («${truncateAtWord(mainBarrier, 75)}») через тактическую эмпатию и уточните задачу коротким СПИН-вопросом.`,
+    initialHistory,
+    firstGoodTurnReply: `Ок, по делу звучит адекватнее. Но при ${pricePhrase} всё равно хочется фактов — как это проверить до оплаты, чтобы не ошибиться?`,
+    discoveryReply:
+      objections.length > 1
+        ? `Если честно, главная загвоздка у нас такая: ${objections[1]} Плюс важно уложиться по срокам и без скрытых доплат.`
+        : `По факту сейчас тормозит риск переплатить за одно и то же. Если покажете конкретную проверку на старте — готов рассмотреть.`,
+    empathyReply:
+      'Вот именно — напрягает не сама цифра, а риск потом переделывать или доплачивать по ходу дела.',
+    noPressureReply:
+      'Спасибо, что не давите. Вопрос для меня открыт, просто хочу спокойно проверить детали на небольшом шаге.',
+    teamFearReply:
+      req.segment === 'b2b'
+        ? 'У меня времени в обрез — сколько моего участия и согласований потребует этот первый шаг?'
+        : 'У меня плотный график, поэтому важно понять, сколько времени займёт старт и что требуется от меня?',
+    warmReply: cleanWinningForWarm
+      ? `Логика понятная, такой подход (${cleanWinningForWarm}) мне близок. Давайте согласуем время на первый шаг!`
+      : 'Ок, такой расклад меня устраивает. Давайте наметим конкретный первый шаг — пришлите удобное время.',
+    isLearned: true,
+    sourceKind: resolvedKind,
+  };
+
+  const summary =
+    `Изучен ${resolvedKind === 'script' ? 'скрипт продаж' : 'реальный диалог'} «${title}»: ` +
+    `выделено ${objections.length} барьер(а/ов), ${winningPhrases.length} рабочих формулировок и ключевые факты бизнеса. ` +
+    `Знания добавлены в память Реаниматора и Тренажёра.`;
+
+  const item: LearnedMaterialItem = {
+    id: learnedId,
+    kind: resolvedKind,
+    title,
+    createdAt: new Date().toISOString(),
+    signature: text.slice(0, 120).toLowerCase().replace(/\s+/g, ' '),
+    summary,
+    keyFacts,
+    objections,
+    winningPhrases,
+    antiPatterns,
+    scenario,
+  };
+
+  return { item };
 }

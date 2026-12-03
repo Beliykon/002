@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Copy,
   Loader2,
+  Minimize2,
   RefreshCw,
   ShieldAlert,
   TrendingUp,
@@ -16,11 +17,14 @@ import { postApi } from '../utils/api';
 import type {
   AnalysisResult,
   ChanceLevel,
+  LearnedKnowledgeSummary,
   MessengerChannel,
   ObjectionReplyRequest,
   ObjectionType,
   SalesSegment,
   ScenarioId,
+  ShortenRequest,
+  ShortenResponse,
 } from '../types/reanimator';
 
 interface AnalysisOutputPanelProps {
@@ -34,6 +38,7 @@ interface AnalysisOutputPanelProps {
   segment: SalesSegment;
   channel: MessengerChannel;
   companyAdvantage: string;
+  learnedContext?: LearnedKnowledgeSummary;
   onToggleRescued: () => void;
   onSelectWinningScenario: (winner: ScenarioId | 'custom') => void;
   onRetry: () => void;
@@ -77,6 +82,7 @@ export function AnalysisOutputPanel({
   segment,
   channel,
   companyAdvantage,
+  learnedContext,
   onToggleRescued,
   onSelectWinningScenario,
   onRetry,
@@ -84,6 +90,7 @@ export function AnalysisOutputPanel({
   onUpdateScenarioMessage,
 }: AnalysisOutputPanelProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [shorteningId, setShorteningId] = useState<ScenarioId | null>(null);
   const [showFollowUp, setShowFollowUp] = useState(false);
 
   const [activeObjection, setActiveObjection] = useState<ObjectionType | null>(null);
@@ -99,7 +106,27 @@ export function AnalysisOutputPanel({
     setActiveObjection(null);
     setObjectionReply(null);
     setObjectionError(null);
+    setShorteningId(null);
   }, [result]);
+
+  const handleShortenScenario = async (scenarioId: ScenarioId, message: string) => {
+    if (shorteningId || message.trim().length < 15) return;
+    setShorteningId(scenarioId);
+    try {
+      const data = await postApi<ShortenResponse>('/api/shorten', {
+        text: message,
+        segment,
+        channel,
+      } satisfies ShortenRequest);
+      if (data.shortened) {
+        onUpdateScenarioMessage(scenarioId, data.shortened);
+      }
+    } catch {
+      // Ignore shorten errors and keep existing message
+    } finally {
+      setShorteningId(null);
+    }
+  };
 
   const handleCopy = async (id: string, text: string) => {
     try {
@@ -124,6 +151,7 @@ export function AnalysisOutputPanel({
         channel,
         objection,
         companyAdvantage: companyAdvantage.trim() || undefined,
+        learnedContext,
       } satisfies ObjectionReplyRequest);
       if (!data.reply) {
         throw new Error('Не удалось подобрать ответ на возражение.');
@@ -335,27 +363,44 @@ export function AnalysisOutputPanel({
                   <span className="text-xs text-slate-400">· {scenario.subtitle}</span>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleCopy(scenario.id, scenario.message)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isCopied
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-900 text-white hover:bg-slate-800'
-                  }`}
-                >
-                  {isCopied ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      Скопировано!
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      Скопировать в 1 клик
-                    </>
-                  )}
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={shorteningId === scenario.id}
+                    onClick={() => void handleShortenScenario(scenario.id, scenario.message)}
+                    title="Сжать до 1–2 коротких строк для мессенджера"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  >
+                    {shorteningId === scenario.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Minimize2 className="w-3.5 h-3.5" />
+                    )}
+                    Короче
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(scenario.id, scenario.message)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                      isCopied
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-900 text-white hover:bg-slate-800'
+                    }`}
+                  >
+                    {isCopied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        Скопировано!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Скопировать в 1 клик
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <textarea
