@@ -1,6 +1,6 @@
 import { Plus } from 'lucide-react';
 
-export type AppView = 'workspace' | 'antislip' | 'crm' | 'simulator' | 'history';
+export type AppView = 'workspace' | 'antislip' | 'crm' | 'simulator' | 'history' | 'guide';
 
 interface TopBarProps {
   activeView: AppView;
@@ -21,6 +21,7 @@ export function TopBar({
     { id: 'crm', label: 'База CRM' },
     { id: 'simulator', label: 'Тренажер' },
     { id: 'history', label: 'История', count: historyCount },
+    { id: 'guide', label: 'Подключение' },
   ];
 
   return (

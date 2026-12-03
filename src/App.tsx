@@ -9,6 +9,7 @@ import { AntiSlipView } from './components/AntiSlipView';
 import { BatchCrmView } from './components/BatchCrmView';
 import { ChatInputPanel } from './components/ChatInputPanel';
 import { HistoryView } from './components/HistoryView';
+import { IntegrationGuideView } from './components/IntegrationGuideView';
 import { RevenueAnchorBar } from './components/RevenueAnchorBar';
 import { SimulatorView } from './components/SimulatorView';
 import { TopBar, type AppView } from './components/TopBar';
@@ -460,6 +461,7 @@ export default function App() {
             onSegmentChange={handleSegmentChange}
             channel={channel}
             onChannelChange={setChannel}
+            companyAdvantage={companyAdvantage}
             learnedContext={learnedContext}
           />
         ) : null}
@@ -472,6 +474,7 @@ export default function App() {
             onCrmChange={setCrm}
             companyAdvantage={companyAdvantage}
             learnedContext={learnedContext}
+            onOpenGuide={() => setActiveView('guide')}
           />
         ) : null}
 
@@ -496,6 +499,13 @@ export default function App() {
             onSelectWinningScenario={handleSelectWinningScenario}
             onDeleteRecord={handleDeleteRecord}
             onGoToWorkspace={() => setActiveView('workspace')}
+          />
+        ) : null}
+
+        {activeView === 'guide' ? (
+          <IntegrationGuideView
+            onOpenBatchCrm={() => setActiveView('crm')}
+            onOpenAntiSlip={() => setActiveView('antislip')}
           />
         ) : null}
       </main>

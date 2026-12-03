@@ -4,6 +4,8 @@ import type {
   AnalysisResult,
   AnalyzeRequest,
   BatchReanimateRequest,
+  CascadeRequest,
+  CascadeResponse,
   ChanceLevel,
   CrmSystem,
   DraftCheckRequest,
@@ -12,6 +14,8 @@ import type {
   LearnedMaterialItem,
   LearnMaterialRequest,
   LearnMaterialResponse,
+  MarginDefendRequest,
+  MarginDefendResponse,
   MessengerChannel,
   ObjectionReplyRequest,
   ShortenRequest,
@@ -1414,3 +1418,142 @@ export function runLocalLearnMaterial(req: LearnMaterialRequest): LearnMaterialR
 
   return { item };
 }
+
+export function runLocalMarginDefend(req: MarginDefendRequest): MarginDefendResponse {
+  const dealAmount = Math.max(1000, Number(req.dealAmount) || 100000);
+  const marginPercent = Math.min(95, Math.max(5, Number(req.marginPercent) || 25));
+  const requestedDiscount = Math.min(80, Math.max(1, Number(req.requestedDiscountPercent) || 10));
+
+  const discountLossRub = Math.round((dealAmount * requestedDiscount) / 100);
+  const baseProfitRub = Math.round((dealAmount * marginPercent) / 100);
+  const profitBurnPercent = Math.min(
+    100,
+    Math.round((discountLossRub / Math.max(1, baseProfitRub)) * 100)
+  );
+  const remainingProfitPerDeal = Math.max(1, baseProfitRub - discountLossRub);
+  const extraDealsNeeded = Math.max(
+    1,
+    Math.round((discountLossRub / remainingProfitPerDeal) * 10) / 10
+  );
+
+  const targetBudget = Math.max(1000, dealAmount - discountLossRub).toLocaleString('ru-RU');
+  const lossFormatted = discountLossRub.toLocaleString('ru-RU');
+  const adv = req.companyAdvantage?.trim();
+  const clientName = extractClientName(req.clientObjection);
+
+  const ropSummary =
+    profitBurnPercent >= 40
+      ? `Критично: скидка ${requestedDiscount}% (${lossFormatted} ₽) сжигает ${profitBurnPercent}% чистой прибыли. Переведите разговор в обмен ценностью или урезание объёма.`
+      : `Скидка ${requestedDiscount}% забирает ${profitBurnPercent}% прибыли по сделке (${lossFormatted} ₽). Удержите цену через поэтапную оплату или допсервис.`;
+
+  return {
+    discountLossRub,
+    baseProfitRub,
+    profitBurnPercent,
+    extraDealsNeeded,
+    ropSummary,
+    options: [
+      {
+        id: 'risks',
+        title: 'Разбор скрытых рисков дешёвой цены',
+        subtitle: 'Без скидки — показываете, на чём экономят конкуренты',
+        message: withName(
+          clientName,
+          adv
+            ? `цену конкурента понимаю — мы тоже могли бы уронить смету, если убрать «${truncateAtWord(stripLabelPrefix(adv), 70)}». Подсказать 2 пункта в их расчёте, которые обычно вылезают доплатой уже на этапе запуска?`
+            : req.segment === 'b2b'
+              ? `сравнение по низу рынка понятно. Обычно разница в ${requestedDiscount}% держится на урезании гарантии или скрытых работах — сравним два расчёта построчно, чтобы вы не переплатили потом?`
+              : `понимаю желание сэкономить ${lossFormatted} ₽. Часто более низкая цена получается за счёт урезания гарантии и сервиса — показать, где обычно зашиты скрытые доплаты?`
+        ),
+      },
+      {
+        id: 'value_swap',
+        title: 'Неденежный обмен вместо скидки',
+        subtitle: 'Цена остаётся прежней, клиент получает выгоду деньгами/условиями',
+        message: withName(
+          clientName,
+          req.segment === 'b2b'
+            ? `прямую скидку ${requestedDiscount}% дать не можем — экономика проекта фиксированная. Зато можем разбить оплату на 2–3 этапа без переплаты или зафиксировать цену до конца квартала. Какой вариант удобнее?`
+            : `скидку в деньгах сейчас не дадим, но можем зафиксировать цену и включить расширенный сервис/доставку без доплаты — это экономит сопоставимую сумму. Оформим так?`
+        ),
+      },
+      {
+        id: 'scope_trim',
+        title: 'Урезание комплектации под бюджет клиента',
+        subtitle: `Попадаете ровно в ${targetBudget} ₽, сохраняя вашу маржинальность`,
+        message: withName(
+          clientName,
+          `если важно уложиться именно в ${targetBudget} ₽, давайте уберём второстепенные опции и оставим рабочий минимум — базовое качество и гарантия сохранятся. Прислать облегчённый расчёт на 2 строки?`
+        ),
+      },
+    ],
+  };
+}
+
+export function runLocalCascade(req: CascadeRequest): CascadeResponse {
+  const text = req.chatOrContext.trim();
+  const clientName = extractClientName(text);
+  const stopMatches = detectStopPhrases(text);
+  const adv = req.companyAdvantage?.trim();
+  const primaryLabel = channelName(req.primaryChannel);
+  const bridgeTarget =
+    req.primaryChannel === 'wazzup'
+      ? 'Telegram / MAX'
+      : req.primaryChannel === 'telegram'
+        ? 'MAX / короткий созвон'
+        : 'Telegram / короткий созвон';
+
+  const antiSpamNotes: string[] = [];
+  if (stopMatches.length > 0) {
+    antiSpamNotes.push(
+      `Найдены триггеры шаблонных рассылок: ${stopMatches.map((s) => `«${s.phrase}»`).join(', ')} — убраны из серии.`
+    );
+  }
+  const hasUrl = /https?:\/\//i.test(text);
+  if (hasUrl) {
+    antiSpamNotes.push('В первом касании не отправляйте внешние ссылки — в WhatsApp/Wazzup это повышает риск спам-блока.');
+  }
+  if (antiSpamNotes.length === 0) {
+    antiSpamNotes.push('Серия очищена от рекламных штампов («акция», «спецпредложение», «только сегодня») и безопасна для номера.');
+  }
+
+  return {
+    antiSpamStatus: stopMatches.length > 0 || hasUrl ? 'Нужна правка' : 'Безопасно',
+    antiSpamNotes,
+    channelBridgeTip: `Если в ${primaryLabel} тишина после 1-го касания, на 4-й день мягко переведите диалог в ${bridgeTarget} (один личный голос/кружок без ссылок снижает риск бана на 70%).`,
+    steps: [
+      {
+        dayLabel: 'День 1',
+        channelLabel: primaryLabel,
+        goal: 'Вернуть в диалог через пользу без давления и ссылок',
+        message: withName(
+          clientName,
+          adv
+            ? `вернулся не с дожимом — подготовили 2 коротких расчёта с учётом «${truncateAtWord(stripLabelPrefix(adv), 65)}». Прислать сюда скрин в 2 цифры для ориентира?`
+            : `без спешки: собрал по вашей задаче 2 варианта решения — базовый и с запасом. Какой расклад прислать для ориентира: 1 или 2?`
+        ),
+      },
+      {
+        dayLabel: 'День 4',
+        channelLabel: `Мост → ${bridgeTarget}`,
+        goal: 'Сменить формат (короткое 15-сек голосовое или переход в другой мессенджер)',
+        message: withName(
+          clientName,
+          `чтобы не засорять чат длинными текстами, записал 15-секундный разбор по вашему вопросу. Удобнее скинуть сюда или в ${req.primaryChannel === 'telegram' ? 'MAX' : 'Telegram'}?`
+        ),
+      },
+      {
+        dayLabel: 'День 10',
+        channelLabel: primaryLabel,
+        goal: 'Экологичное закрытие по К. Воссу (разрешаем отказать)',
+        message: withName(
+          clientName,
+          req.segment === 'b2b'
+            ? `чтобы не дёргать лишний раз: задача по проекту ещё в планах или вопрос уже закрыли? Ответьте одной цифрой: 1 — вернёмся позже, 2 — закрываю заявку.`
+            : `подскажите честно, чтобы я не отвлекал: вопрос ещё в приоритете или уже нашли вариант? Можно просто «да» или «нет».`
+        ),
+      },
+    ],
+  };
+}
+

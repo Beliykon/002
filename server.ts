@@ -7,12 +7,18 @@ import type {
   AnalysisResult,
   AnalyzeRequest,
   BatchReanimateRequest,
+  CascadeRequest,
+  CascadeResponse,
+  CrmLeadRow,
+  CrmRadarRequest,
+  CrmSendRequest,
   DraftCheckRequest,
   DraftCheckResult,
   ExtractChatRequest,
   LearnedKnowledgeSummary,
   LearnedMaterialItem,
   LearnMaterialRequest,
+  MarginDefendRequest,
   ObjectionReplyRequest,
   ObjectionType,
   ShortenRequest,
@@ -1305,6 +1311,464 @@ async function startServer() {
     } catch (err) {
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // 10. Защитник маржи (анти-скидка и обмен ценностью)
+  app.post('/api/margin-defend', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as Partial<MarginDefendRequest>;
+      const dealAmount = Math.max(1000, Number(body.dealAmount) || 100000);
+      const marginPercent = Math.min(95, Math.max(5, Number(body.marginPercent) || 25));
+      const requestedDiscountPercent = Math.min(
+        80,
+        Math.max(1, Number(body.requestedDiscountPercent) || 10)
+      );
+      const clientObjection =
+        typeof body.clientObjection === 'string' && body.clientObjection.trim()
+          ? body.clientObjection.trim().slice(0, 1500)
+          : `Клиент просит скидку ${requestedDiscountPercent}%, говорит, что у конкурентов дешевле.`;
+
+      const discountLossRub = Math.round((dealAmount * requestedDiscountPercent) / 100);
+      const baseProfitRub = Math.round((dealAmount * marginPercent) / 100);
+      const profitBurnPercent = Math.min(
+        100,
+        Math.round((discountLossRub / Math.max(1, baseProfitRub)) * 100)
+      );
+      const remainingProfit = Math.max(1, baseProfitRub - discountLossRub);
+      const extraDealsNeeded = Math.max(
+        1,
+        Math.round((discountLossRub / remainingProfit) * 10) / 10
+      );
+
+      const ai = getGeminiClient();
+      const learnedBlock = formatLearnedContextBlock(body.learnedContext);
+      const prompt = [
+        `Сегмент: ${body.segment === 'b2b' ? 'B2B (чек от 100к)' : 'B2C'}. Канал: ${getChannelLabel(body.channel)}.`,
+        `Сумма сделки: ${dealAmount.toLocaleString('ru-RU')} ₽. Маржа компании: ${marginPercent}% (${baseProfitRub.toLocaleString('ru-RU')} ₽ чистой прибыли).`,
+        `Запрошенная клиентом скидка: ${requestedDiscountPercent}% (${discountLossRub.toLocaleString('ru-RU')} ₽ — это ${profitBurnPercent}% чистой прибыли сделки!).`,
+        body.companyAdvantage ? `Козырь компании: ${body.companyAdvantage}` : '',
+        learnedBlock,
+        `Фраза / ситуация клиента: """${clientObjection}"""`,
+        '',
+        'Сформулируй 1 короткий совет РОПа (ropSummary) и ровно 3 ответа клиенту в мессенджер (1–2 предложения, БЕЗ скидок деньгами и БЕЗ стоп-слова "актуально"):',
+        '1) id="risks": Разбор скрытых рисков дешёвой цены (на чём обычно экономят конкуренты и чем это аукнется).',
+        '2) id="value_swap": Неденежный обмен (цена прежняя, но даём поэтапную оплату, фиксацию цены или допсервис/гарантию).',
+        `3) id="scope_trim": Урезание комплектации ровно под бюджет клиента (${Math.max(1000, dealAmount - discountLossRub).toLocaleString('ru-RU')} ₽) с сохранением маржи.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const response = await generateWithResilience({
+        ai,
+        contents: prompt,
+        timeoutMs: 18000,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              ropSummary: { type: Type.STRING },
+              risksMessage: { type: Type.STRING },
+              valueSwapMessage: { type: Type.STRING },
+              scopeTrimMessage: { type: Type.STRING },
+            },
+            required: ['ropSummary', 'risksMessage', 'valueSwapMessage', 'scopeTrimMessage'],
+          },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        },
+      });
+
+      const parsed = parseJsonSafe<{
+        ropSummary: string;
+        risksMessage: string;
+        valueSwapMessage: string;
+        scopeTrimMessage: string;
+      }>(response.text);
+
+      const targetBudget = Math.max(1000, dealAmount - discountLossRub).toLocaleString('ru-RU');
+      res.json({
+        discountLossRub,
+        baseProfitRub,
+        profitBurnPercent,
+        extraDealsNeeded,
+        ropSummary: parsed.ropSummary,
+        options: [
+          {
+            id: 'risks',
+            title: 'Разбор скрытых рисков дешёвой цены',
+            subtitle: 'Без скидки — показываете, на чём экономят конкуренты',
+            message: parsed.risksMessage,
+          },
+          {
+            id: 'value_swap',
+            title: 'Неденежный обмен вместо скидки',
+            subtitle: 'Цена остаётся прежней, клиент получает выгоду условиями',
+            message: parsed.valueSwapMessage,
+          },
+          {
+            id: 'scope_trim',
+            title: 'Урезание комплектации под бюджет клиента',
+            subtitle: `Попадаете ровно в ${targetBudget} ₽, сохраняя вашу маржу`,
+            message: parsed.scopeTrimMessage,
+          },
+        ],
+      });
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // 11. 3-шаговый Каскад разморозки + анти-спам защита (WhatsApp -> Telegram / MAX)
+  app.post('/api/cascade', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as Partial<CascadeRequest>;
+      const chatOrContext =
+        typeof body.chatOrContext === 'string' ? body.chatOrContext.trim() : '';
+
+      if (chatOrContext.length < 10) {
+        res.status(400).json({ error: 'Опишите ситуацию или вставьте переписку (от 10 символов).' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const learnedBlock = formatLearnedContextBlock(body.learnedContext);
+      const primaryChannel = body.primaryChannel ?? 'wazzup';
+      const prompt = [
+        `Сегмент: ${body.segment === 'b2b' ? 'B2B (чек от 100к)' : 'B2C'}. Основной канал: ${getChannelLabel(primaryChannel)}.`,
+        body.companyAdvantage ? `Козырь компании: ${body.companyAdvantage}` : '',
+        learnedBlock,
+        `Контекст диалога / заявки: """${chatOrContext.slice(0, 6000)}"""`,
+        '',
+        'Собери безопасный 3-шаговый каскад разморозки (День 1 -> День 4 -> День 10) для российского рынка 2027:',
+        '- antiSpamStatus: "Безопасно" или "Нужна правка" (если во входном контексте были спам-штампы или ссылки).',
+        '- antiSpamNotes: 1–2 короткие рекомендации по защите рабочего номера/аккаунта от блокировки.',
+        '- channelBridgeTip: 1 строка — как и когда перевести клиента из WhatsApp/Wazzup в Telegram или MAX без навязчивости.',
+        '- steps (ровно 3 шага):',
+        '  1) День 1 (в основном канале): 1–2 коротких предложения с пользой, без ссылок и без слова "актуально".',
+        '  2) День 4 (мост в Telegram / MAX или 15-сек голосовое/кружочек): мягкая смена формата.',
+        '  3) День 10 (экологичное закрытие по К. Воссу): разрешаем сказать "нет", ответ в 1 цифру.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const response = await generateWithResilience({
+        ai,
+        contents: prompt,
+        timeoutMs: 18000,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              antiSpamStatus: { type: Type.STRING, enum: ['Безопасно', 'Нужна правка'] },
+              antiSpamNotes: { type: Type.ARRAY, items: { type: Type.STRING } },
+              channelBridgeTip: { type: Type.STRING },
+              steps: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    dayLabel: { type: Type.STRING },
+                    channelLabel: { type: Type.STRING },
+                    goal: { type: Type.STRING },
+                    message: { type: Type.STRING },
+                  },
+                  required: ['dayLabel', 'channelLabel', 'goal', 'message'],
+                },
+              },
+            },
+            required: ['antiSpamStatus', 'antiSpamNotes', 'channelBridgeTip', 'steps'],
+          },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const parsed = parseJsonSafe<CascadeResponse>(response.text);
+      res.json(parsed);
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  function parseSafeBitrixWebhookUrl(raw?: string): string {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) {
+      throw new Error('Вставьте ссылку входящего вебхука Битрикс24.');
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error('Некорректный формат ссылки вебхука Битрикс24.');
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new Error('Вебхук Битрикс24 должен начинаться с https://');
+    }
+    const host = parsed.hostname.toLowerCase();
+    const isAllowedBitrixHost =
+      /^([a-z0-9-]+\.)+bitrix24\.(ru|by|kz|com|ua|eu|de)$/.test(host) ||
+      /^([a-z0-9-]+\.)+bitrix24\.net$/.test(host);
+    if (!isAllowedBitrixHost) {
+      throw new Error('Допускаются только официальные домены *.bitrix24.ru / .by / .kz / .com');
+    }
+    if (!/^\/rest\/\d+\/[a-zA-Z0-9_-]+\/?$/.test(parsed.pathname)) {
+      throw new Error(
+        'Ссылка вебхука должна иметь вид https://ваш-портал.bitrix24.ru/rest/1/ключ/'
+      );
+    }
+    return `https://${host}${parsed.pathname.replace(/\/+$/, '')}`;
+  }
+
+  function parseSafeAmoSubdomain(raw?: string): string {
+    const cleaned = (raw ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\.amocrm\.(ru|com).*$/, '')
+      .replace(/\/.*$/, '');
+    if (!/^[a-z0-9-]{2,45}$/.test(cleaned)) {
+      throw new Error(
+        'Укажите поддомен amoCRM (например, company из адреса company.amocrm.ru).'
+      );
+    }
+    return cleaned;
+  }
+
+  // 12. Утренний радар сделок: подтянуть зависших из Битрикс24 или amoCRM
+  app.post('/api/crm/radar', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as Partial<CrmRadarRequest>;
+      const minSilentDays = Math.min(90, Math.max(1, Number(body.minSilentDays) || 3));
+      const cutoffMs = Date.now() - minSilentDays * 24 * 60 * 60 * 1000;
+
+      if (body.crm === 'bitrix24') {
+        const baseWebhook = parseSafeBitrixWebhookUrl(body.bitrixWebhookUrl);
+        const cutoffIso = new Date(cutoffMs).toISOString();
+        const url = `${baseWebhook}/crm.deal.list.json`;
+        const b24Res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(12000),
+          body: JSON.stringify({
+            filter: {
+              CLOSED: 'N',
+              '<DATE_MODIFY': cutoffIso,
+            },
+            order: { DATE_MODIFY: 'ASC' },
+            select: ['ID', 'TITLE', 'STAGE_ID', 'OPPORTUNITY', 'DATE_MODIFY', 'COMMENTS'],
+          }),
+        });
+        if (!b24Res.ok) {
+          throw new Error(`Битрикс24 ответил кодом ${b24Res.status}. Проверьте права вебхука (нужно право CRM).`);
+        }
+        const b24Json = (await b24Res.json()) as {
+          result?: Array<{
+            ID: string;
+            TITLE?: string;
+            STAGE_ID?: string;
+            OPPORTUNITY?: string;
+            DATE_MODIFY?: string;
+            COMMENTS?: string;
+          }>;
+          error_description?: string;
+        };
+        if (b24Json.error_description) {
+          throw new Error(`Битрикс24: ${b24Json.error_description}`);
+        }
+        const deals = Array.isArray(b24Json.result) ? b24Json.result.slice(0, 20) : [];
+        const leads: CrmLeadRow[] = deals.map((d) => {
+          const modified = d.DATE_MODIFY ? Date.parse(d.DATE_MODIFY) : cutoffMs;
+          const days = Math.max(
+            minSilentDays,
+            Math.round((Date.now() - (Number.isFinite(modified) ? modified : cutoffMs)) / 86400000)
+          );
+          const sumNote = d.OPPORTUNITY && Number(d.OPPORTUNITY) > 0 ? `Сумма ${Number(d.OPPORTUNITY).toLocaleString('ru-RU')} ₽. ` : '';
+          return {
+            id: `B24-${d.ID}`,
+            dealId: String(d.ID),
+            name: d.TITLE || `Сделка #${d.ID}`,
+            channel: 'Wazzup / CRM',
+            crmStage: d.STAGE_ID || 'В работе',
+            daysSilent: days,
+            lastMessage: `${sumNote}${(d.COMMENTS ?? '').replace(/<[^>]+>/g, ' ').trim() || 'Сделка без движения в воронке'}`,
+          };
+        });
+        res.json({ leads, sourceLabel: 'Битрикс24 (открытые сделки без движения)' });
+        return;
+      }
+
+      // amoCRM
+      const subdomain = parseSafeAmoSubdomain(body.amoSubdomain);
+      const token = (body.amoAccessToken ?? '').trim();
+      if (token.length < 16) {
+        throw new Error('Вставьте долгосрочный токен интеграции amoCRM.');
+      }
+      const cutoffUnix = Math.floor(cutoffMs / 1000);
+      const amoUrl = `https://${subdomain}.amocrm.ru/api/v4/leads?limit=25&order[updated_at]=asc&filter[updated_at][to]=${cutoffUnix}`;
+      const amoRes = await fetch(amoUrl, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (amoRes.status === 204) {
+        res.json({ leads: [], sourceLabel: `${subdomain}.amocrm.ru` });
+        return;
+      }
+      if (!amoRes.ok) {
+        throw new Error(`amoCRM ответила кодом ${amoRes.status}. Проверьте поддомен и токен доступа.`);
+      }
+      const amoJson = (await amoRes.json()) as {
+        _embedded?: {
+          leads?: Array<{
+            id: number;
+            name?: string;
+            price?: number;
+            status_id?: number;
+            updated_at?: number;
+          }>;
+        };
+      };
+      const rawLeads = (amoJson._embedded?.leads ?? [])
+        .filter((l) => l.status_id !== 142 && l.status_id !== 143)
+        .slice(0, 20);
+      const leads: CrmLeadRow[] = rawLeads.map((l) => {
+        const updatedMs = (l.updated_at ?? Math.floor(cutoffMs / 1000)) * 1000;
+        const days = Math.max(minSilentDays, Math.round((Date.now() - updatedMs) / 86400000));
+        const priceNote = l.price && l.price > 0 ? `Бюджет ${l.price.toLocaleString('ru-RU')} ₽. ` : '';
+        return {
+          id: `AMO-${l.id}`,
+          dealId: String(l.id),
+          name: l.name || `Сделка #${l.id}`,
+          channel: 'Wazzup / CRM',
+          crmStage: `Этап #${l.status_id ?? 'в работе'}`,
+          daysSilent: days,
+          lastMessage: `${priceNote}Нет обновлений ${days} дн. по сделке #${l.id}`,
+        };
+      });
+      res.json({ leads, sourceLabel: `${subdomain}.amocrm.ru` });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Ошибка подключения к CRM.';
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  // 13. Отправка одобренного сообщения через Wazzup или в карточку сделки CRM
+  app.post('/api/crm/send', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as Partial<CrmSendRequest>;
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text) {
+        res.status(400).json({ error: 'Текст сообщения пуст.' });
+        return;
+      }
+
+      if (body.provider === 'wazzup') {
+        const apiKey = (body.wazzupApiKey ?? '').trim();
+        const channelId = (body.wazzupChannelId ?? '').trim();
+        const phone = (body.contactPhone ?? '').replace(/[^\d+]/g, '').replace(/^\+/, '');
+        if (!apiKey || !channelId) {
+          throw new Error('Укажите API-ключ и ID канала Wazzup.');
+        }
+        if (phone.length < 7) {
+          throw new Error('Укажите номер телефона / chatId получателя (например, 79991234567).');
+        }
+        const chatType =
+          body.wazzupChatType === 'telegram'
+            ? 'telegram'
+            : body.wazzupChatType === 'max'
+              ? 'max'
+              : 'whatsapp';
+
+        const wzRes = await fetch('https://api.wazzup24.com/v3/message', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          signal: AbortSignal.timeout(12000),
+          body: JSON.stringify({
+            channelId,
+            chatType,
+            chatId: phone,
+            text,
+          }),
+        });
+        if (!wzRes.ok) {
+          const wzErr = await wzRes.text().catch(() => '');
+          throw new Error(`Wazzup (${wzRes.status}): ${wzErr.slice(0, 140) || 'проверьте ключ и ID канала.'}`);
+        }
+        res.json({ ok: true, statusText: 'Отправлено в Wazzup' });
+        return;
+      }
+
+      if (body.provider === 'bitrix24_note') {
+        const baseWebhook = parseSafeBitrixWebhookUrl(body.bitrixWebhookUrl);
+        const dealId = Number(body.dealId);
+        if (!Number.isFinite(dealId) || dealId <= 0) {
+          throw new Error('Для записи в сделку нужен числовой ID сделки Битрикс24.');
+        }
+        const b24Res = await fetch(`${baseWebhook}/crm.timeline.comment.add.json`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(12000),
+          body: JSON.stringify({
+            fields: {
+              ENTITY_ID: dealId,
+              ENTITY_TYPE: 'deal',
+              COMMENT: `AI-Реаниматор (черновик к отправке):\n${text}`,
+            },
+          }),
+        });
+        if (!b24Res.ok) {
+          throw new Error(`Битрикс24 (${b24Res.status}): не удалось добавить комментарий в сделку.`);
+        }
+        res.json({ ok: true, statusText: 'Добавлено в ленту Битрикс24' });
+        return;
+      }
+
+      if (body.provider === 'amocrm_note') {
+        const subdomain = parseSafeAmoSubdomain(body.amoSubdomain);
+        const token = (body.amoAccessToken ?? '').trim();
+        const dealId = Number(body.dealId);
+        if (token.length < 16 || !Number.isFinite(dealId) || dealId <= 0) {
+          throw new Error('Нужен токен amoCRM и числовой ID сделки.');
+        }
+        const amoRes = await fetch(`https://${subdomain}.amocrm.ru/api/v4/leads/notes`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          signal: AbortSignal.timeout(12000),
+          body: JSON.stringify([
+            {
+              entity_id: dealId,
+              note_type: 'common',
+              params: {
+                text: `AI-Реаниматор (черновик к отправке):\n${text}`,
+              },
+            },
+          ]),
+        });
+        if (!amoRes.ok) {
+          throw new Error(`amoCRM (${amoRes.status}): не удалось сохранить примечание в сделку.`);
+        }
+        res.json({ ok: true, statusText: 'Добавлено в примечание amoCRM' });
+        return;
+      }
+
+      res.status(400).json({ error: 'Неизвестный провайдер отправки.' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Ошибка отправки.';
+      res.status(400).json({ error: msg });
     }
   });
 

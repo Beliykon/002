@@ -79,6 +79,10 @@ export interface CrmLeadRow {
   daysSilent: number;
   lastMessage: string;
   generatedReply?: string;
+  dealId?: string;
+  contactPhone?: string;
+  chatId?: string;
+  sentStatus?: string;
 }
 
 export interface BatchReanimateRequest {
@@ -94,6 +98,86 @@ export interface BatchReanimateRequest {
     lastMessage: string;
   }>;
   learnedContext?: LearnedKnowledgeSummary;
+}
+
+export interface MarginDefendRequest {
+  dealAmount: number;
+  marginPercent: number;
+  requestedDiscountPercent: number;
+  clientObjection: string;
+  segment: SalesSegment;
+  channel: MessengerChannel;
+  companyAdvantage?: string;
+  learnedContext?: LearnedKnowledgeSummary;
+}
+
+export interface MarginDefendOption {
+  id: 'risks' | 'value_swap' | 'scope_trim';
+  title: string;
+  subtitle: string;
+  message: string;
+}
+
+export interface MarginDefendResponse {
+  discountLossRub: number;
+  baseProfitRub: number;
+  profitBurnPercent: number;
+  extraDealsNeeded: number;
+  ropSummary: string;
+  options: MarginDefendOption[];
+}
+
+export interface CascadeRequest {
+  chatOrContext: string;
+  segment: SalesSegment;
+  primaryChannel: MessengerChannel;
+  companyAdvantage?: string;
+  learnedContext?: LearnedKnowledgeSummary;
+}
+
+export interface CascadeStep {
+  dayLabel: string;
+  channelLabel: string;
+  goal: string;
+  message: string;
+}
+
+export interface CascadeResponse {
+  antiSpamStatus: 'Безопасно' | 'Нужна правка';
+  antiSpamNotes: string[];
+  channelBridgeTip: string;
+  steps: CascadeStep[];
+}
+
+export interface CrmRadarRequest {
+  crm: CrmSystem;
+  minSilentDays: number;
+  bitrixWebhookUrl?: string;
+  amoSubdomain?: string;
+  amoAccessToken?: string;
+}
+
+export interface CrmRadarResponse {
+  leads: CrmLeadRow[];
+  sourceLabel: string;
+}
+
+export interface CrmSendRequest {
+  provider: 'wazzup' | 'bitrix24_note' | 'amocrm_note';
+  text: string;
+  dealId?: string;
+  contactPhone?: string;
+  wazzupApiKey?: string;
+  wazzupChannelId?: string;
+  wazzupChatType?: 'whatsapp' | 'telegram' | 'max';
+  bitrixWebhookUrl?: string;
+  amoSubdomain?: string;
+  amoAccessToken?: string;
+}
+
+export interface CrmSendResponse {
+  ok: boolean;
+  statusText: string;
 }
 
 export interface SimulatorMessage {

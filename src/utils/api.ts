@@ -1,8 +1,10 @@
 import {
   runLocalAnalyze,
   runLocalBatchReanimate,
+  runLocalCascade,
   runLocalCheckDraft,
   runLocalLearnMaterial,
+  runLocalMarginDefend,
   runLocalObjection,
   runLocalShorten,
   runLocalSimulateTurn,
@@ -11,8 +13,10 @@ import {
 import type {
   AnalyzeRequest,
   BatchReanimateRequest,
+  CascadeRequest,
   DraftCheckRequest,
   LearnMaterialRequest,
+  MarginDefendRequest,
   ObjectionReplyRequest,
   ShortenRequest,
   SimulatorTurnRequest,
@@ -57,6 +61,15 @@ function handleStaticFallback<TRes>(path: string, payload: unknown): TRes | null
       return runLocalLearnMaterial(payload as LearnMaterialRequest) as TRes;
     case '/api/shorten':
       return runLocalShorten(payload as ShortenRequest) as TRes;
+    case '/api/margin-defend':
+      return runLocalMarginDefend(payload as MarginDefendRequest) as TRes;
+    case '/api/cascade':
+      return runLocalCascade(payload as CascadeRequest) as TRes;
+    case '/api/crm/radar':
+    case '/api/crm/send':
+      throw new Error(
+        'Прямое подключение к amoCRM / Битрикс24 / Wazzup работает через серверную часть (см. раздел «Подключение»). На статическом сайте используйте загрузку Excel или вставку таблицы.'
+      );
     case '/api/extract-chat':
     case '/api/transcribe-audio':
       throw new Error(

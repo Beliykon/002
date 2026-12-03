@@ -1,11 +1,28 @@
 import { useRef, useState } from 'react';
-import { Check, ClipboardPaste, Copy, Download, FileSpreadsheet, Loader2, Minimize2, Sparkles } from 'lucide-react';
+import {
+  BookOpen,
+  Check,
+  ClipboardPaste,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  Loader2,
+  Minimize2,
+  Plug,
+  Radar,
+  Send,
+  Sparkles,
+} from 'lucide-react';
 import { read, utils } from 'xlsx';
 import { DEMO_CRM_LEADS } from '../data/presets';
 import { postApi } from '../utils/api';
 import type {
   BatchReanimateRequest,
   CrmLeadRow,
+  CrmRadarRequest,
+  CrmRadarResponse,
+  CrmSendRequest,
+  CrmSendResponse,
   CrmSystem,
   LearnedKnowledgeSummary,
   SalesSegment,
@@ -20,6 +37,7 @@ interface BatchCrmViewProps {
   onCrmChange: (crm: CrmSystem) => void;
   companyAdvantage: string;
   learnedContext?: LearnedKnowledgeSummary;
+  onOpenGuide: () => void;
 }
 
 function splitCsvLine(line: string, delimiter: string): string[] {
@@ -63,6 +81,7 @@ function mapRowsToLeads(rawRows: string[][], idPrefix: string): CrmLeadRow[] {
   let stageIdx = 2;
   let daysIdx = 3;
   let contextIdx = 4;
+  let phoneIdx = -1;
 
   if (hasHeader) {
     const findCol = (re: RegExp, fallback: number) => {
@@ -74,6 +93,7 @@ function mapRowsToLeads(rawRows: string[][], idPrefix: string): CrmLeadRow[] {
     stageIdx = findCol(/этап|статус|stage|воронк/, 2);
     daysIdx = findCol(/дн|тишин|silent|дней/, 3);
     contextIdx = findCol(/контекст|сообщ|коммент|причин|описан|last/, 4);
+    phoneIdx = firstLower.findIndex((c) => /тел|phone|номер|whatsapp|chatid/.test(c));
   }
 
   const dataRows = hasHeader ? rows.slice(1) : rows;
@@ -84,6 +104,7 @@ function mapRowsToLeads(rawRows: string[][], idPrefix: string): CrmLeadRow[] {
     const daysRaw = Number(String(cols[daysIdx] ?? '').replace(/[^\d.]/g, ''));
     const daysSilent = Number.isFinite(daysRaw) && daysRaw > 0 ? Math.round(daysRaw) : 5;
     const lastMessage = cols[contextIdx] || cols[stageIdx] || 'Зависший диалог без ответа';
+    const contactPhone = phoneIdx >= 0 ? cols[phoneIdx] : undefined;
 
     return {
       id: `${idPrefix}-${index + 1}`,
@@ -92,6 +113,7 @@ function mapRowsToLeads(rawRows: string[][], idPrefix: string): CrmLeadRow[] {
       crmStage,
       daysSilent,
       lastMessage,
+      contactPhone,
     };
   });
 }
@@ -115,18 +137,33 @@ export function BatchCrmView({
   onCrmChange,
   companyAdvantage,
   learnedContext,
+  onOpenGuide,
 }: BatchCrmViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [leads, setLeads] = useState<CrmLeadRow[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [isRadarLoading, setIsRadarLoading] = useState(false);
   const [shorteningId, setShorteningId] = useState<string | null>(null);
+  const [sendingId, setSendingId] = useState<string | null>(null);
   const [showPastePanel, setShowPastePanel] = useState(false);
+  const [showConnectPanel, setShowConnectPanel] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [radarInfo, setRadarInfo] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // In-memory only integration credentials (never persisted to localStorage)
+  const [minSilentDays, setMinSilentDays] = useState(3);
+  const [bitrixWebhookUrl, setBitrixWebhookUrl] = useState('');
+  const [amoSubdomain, setAmoSubdomain] = useState('');
+  const [amoAccessToken, setAmoAccessToken] = useState('');
+  const [wazzupApiKey, setWazzupApiKey] = useState('');
+  const [wazzupChannelId, setWazzupChannelId] = useState('');
+  const [wazzupChatType, setWazzupChatType] = useState<'whatsapp' | 'telegram' | 'max'>('whatsapp');
 
   const handleFileUpload = async (file: File) => {
     setError(null);
+    setRadarInfo(null);
     try {
       const lowerName = file.name.toLowerCase();
       let parsed: CrmLeadRow[] = [];
@@ -160,6 +197,7 @@ export function BatchCrmView({
 
   const handleImportPasted = () => {
     setError(null);
+    setRadarInfo(null);
     const parsed = parseTabularText(pasteText);
     if (parsed.length === 0) {
       setError('Не удалось распознать строки. Вставьте строки, скопированные из Excel / таблицы.');
@@ -172,7 +210,38 @@ export function BatchCrmView({
 
   const handleLoadDemo = () => {
     setError(null);
+    setRadarInfo(null);
     setLeads(DEMO_CRM_LEADS.map((l) => ({ ...l })));
+  };
+
+  const handleFetchRadar = async () => {
+    if (isRadarLoading) return;
+    setIsRadarLoading(true);
+    setError(null);
+    setRadarInfo(null);
+    try {
+      const data = await postApi<CrmRadarResponse>('/api/crm/radar', {
+        crm,
+        minSilentDays,
+        bitrixWebhookUrl: crm === 'bitrix24' ? bitrixWebhookUrl.trim() : undefined,
+        amoSubdomain: crm === 'amocrm' ? amoSubdomain.trim() : undefined,
+        amoAccessToken: crm === 'amocrm' ? amoAccessToken.trim() : undefined,
+      } satisfies CrmRadarRequest);
+
+      if (!data.leads.length) {
+        setRadarInfo(
+          `Подключение к ${data.sourceLabel} успешно, но открытых сделок с тишиной от ${minSilentDays} дн. не найдено.`
+        );
+        return;
+      }
+      setLeads(data.leads);
+      setRadarInfo(`Загружено ${data.leads.length} зависших сделок из ${data.sourceLabel}.`);
+      setShowConnectPanel(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось загрузить сделки из CRM.');
+    } finally {
+      setIsRadarLoading(false);
+    }
   };
 
   const handleGenerateBatch = async () => {
@@ -218,9 +287,51 @@ export function BatchCrmView({
     }
   };
 
+  const handleSendRow = async (
+    lead: CrmLeadRow,
+    provider: 'wazzup' | 'bitrix24_note' | 'amocrm_note'
+  ) => {
+    if (!lead.generatedReply || sendingId) return;
+    setSendingId(lead.id);
+    setError(null);
+    try {
+      const res = await postApi<CrmSendResponse>('/api/crm/send', {
+        provider,
+        text: lead.generatedReply,
+        dealId: lead.dealId,
+        contactPhone: lead.contactPhone,
+        wazzupApiKey: wazzupApiKey.trim() || undefined,
+        wazzupChannelId: wazzupChannelId.trim() || undefined,
+        wazzupChatType,
+        bitrixWebhookUrl: bitrixWebhookUrl.trim() || undefined,
+        amoSubdomain: amoSubdomain.trim() || undefined,
+        amoAccessToken: amoAccessToken.trim() || undefined,
+      } satisfies CrmSendRequest);
+      if (res.ok) {
+        setLeads((prev) =>
+          prev.map((row) =>
+            row.id === lead.id ? { ...row, sentStatus: res.statusText } : row
+          )
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось отправить сообщение.');
+    } finally {
+      setSendingId(null);
+    }
+  };
+
   const handleDownloadCsv = () => {
     const escapeCell = (val: string) => `"${val.replace(/"/g, '""')}"`;
-    const header = ['ID', 'Имя / Компания', 'Канал', 'Этап CRM', 'Дней тишины', 'Контекст', 'Сообщение для возврата'];
+    const header = [
+      'ID',
+      'Имя / Компания',
+      'Канал',
+      'Этап CRM',
+      'Дней тишины',
+      'Контекст',
+      'Сообщение для возврата',
+    ];
     const rows = leads.map((l) =>
       [
         l.id,
@@ -283,6 +394,10 @@ export function BatchCrmView({
   };
 
   const hasGenerated = leads.some((l) => Boolean(l.generatedReply));
+  const hasWazzupConfigured = Boolean(wazzupApiKey.trim() && wazzupChannelId.trim());
+  const hasCrmNoteConfigured =
+    (crm === 'bitrix24' && Boolean(bitrixWebhookUrl.trim())) ||
+    (crm === 'amocrm' && Boolean(amoSubdomain.trim() && amoAccessToken.trim()));
 
   return (
     <div className="space-y-6">
@@ -290,10 +405,10 @@ export function BatchCrmView({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-lg font-bold text-slate-900">
-              Пакетная реанимация базы amoCRM и Битрикс24
+              Утренний радар и пакетная реанимация CRM
             </h1>
             <p className="text-xs text-slate-500 mt-0.5 max-w-2xl">
-              Загрузите Excel (.xlsx / .xls) или CSV из CRM, либо вставьте таблицу прямо из буфера обмена (до 25 лидов за раз).
+              Подтяните зависшие сделки напрямую из amoCRM / Битрикс24, загрузите Excel (.xlsx / .xls / .csv) или вставьте таблицу из буфера обмена.
             </p>
           </div>
 
@@ -312,11 +427,24 @@ export function BatchCrmView({
 
             <button
               type="button"
+              onClick={() => setShowConnectPanel((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                showConnectPanel
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+              }`}
+            >
+              <Plug className="w-3.5 h-3.5" />
+              Подключить CRM / Wazzup
+            </button>
+
+            <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              Загрузить Excel / CSV
+              Excel / CSV
             </button>
 
             <button
@@ -331,12 +459,134 @@ export function BatchCrmView({
             <button
               type="button"
               onClick={handleLoadDemo}
-              className="px-3.5 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
-              Демо-выгрузка CRM
+              Демо-выгрузка
             </button>
           </div>
         </div>
+
+        {showConnectPanel ? (
+          <div className="p-4 sm:p-5 bg-slate-50 border border-slate-200 rounded-xl space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-slate-900">
+                  Прямое подключение к вашей CRM и Wazzup (ключи держатся только в этой вкладке)
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  Никаких автоматических рассылок — вы сами проверяете и нажимаете отправку по одной сделке.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenGuide}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                Где взять ключ? (инструкция за 3 мин)
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800">
+                    1. Утренний радар ({crm === 'bitrix24' ? 'Битрикс24' : 'amoCRM'})
+                  </span>
+                  <select
+                    value={minSilentDays}
+                    onChange={(e) => setMinSilentDays(Number(e.target.value))}
+                    className="text-[11px] font-semibold bg-slate-50 border border-slate-200 rounded px-2 py-1"
+                  >
+                    <option value={2}>Тишина от 2 дней</option>
+                    <option value={3}>Тишина от 3 дней</option>
+                    <option value={7}>Тишина от 7 дней</option>
+                  </select>
+                </div>
+
+                {crm === 'bitrix24' ? (
+                  <input
+                    type="url"
+                    value={bitrixWebhookUrl}
+                    onChange={(e) => setBitrixWebhookUrl(e.target.value)}
+                    placeholder="https://vash-portal.bitrix24.ru/rest/1/ваш_ключ/"
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                  />
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={amoSubdomain}
+                      onChange={(e) => setAmoSubdomain(e.target.value)}
+                      placeholder="Поддомен (напр. company)"
+                      className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                    />
+                    <input
+                      type="password"
+                      value={amoAccessToken}
+                      onChange={(e) => setAmoAccessToken(e.target.value)}
+                      placeholder="Долгосрочный токен amoCRM"
+                      className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                    />
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isRadarLoading}
+                  onClick={() => void handleFetchRadar()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer disabled:opacity-60"
+                >
+                  {isRadarLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Radar className="w-3.5 h-3.5" />
+                  )}
+                  Подтянуть зависшие сделки из {crm === 'bitrix24' ? 'Битрикс24' : 'amoCRM'}
+                </button>
+              </div>
+
+              <div className="p-3.5 bg-white border border-slate-200 rounded-lg space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800">
+                    2. Отправка в чат через Wazzup (по желанию)
+                  </span>
+                  <select
+                    value={wazzupChatType}
+                    onChange={(e) =>
+                      setWazzupChatType(e.target.value as 'whatsapp' | 'telegram' | 'max')
+                    }
+                    className="text-[11px] font-semibold bg-slate-50 border border-slate-200 rounded px-2 py-1"
+                  >
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="telegram">Telegram</option>
+                    <option value="max">MAX</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="password"
+                    value={wazzupApiKey}
+                    onChange={(e) => setWazzupApiKey(e.target.value)}
+                    placeholder="API-ключ Wazzup"
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                  />
+                  <input
+                    type="text"
+                    value={wazzupChannelId}
+                    onChange={(e) => setWazzupChannelId(e.target.value)}
+                    placeholder="ID канала Wazzup"
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                  />
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Когда ключ введён, рядом с каждым готовым ответом появится кнопка «Отправить в Wazzup».
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {showPastePanel ? (
           <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
@@ -447,6 +697,12 @@ export function BatchCrmView({
           </div>
         </div>
 
+        {radarInfo ? (
+          <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50 text-xs text-emerald-900 font-medium">
+            {radarInfo}
+          </div>
+        ) : null}
+
         {error ? (
           <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-900">
             {error}
@@ -459,10 +715,28 @@ export function BatchCrmView({
           <h2 className="text-base font-bold text-slate-900">
             База лидов пока не загружена
           </h2>
-          <p className="text-sm text-slate-500 max-w-md mx-auto">
-            Загрузите CSV-экспорт из amoCRM / Битрикс24 или нажмите «Демо-выгрузка CRM»,
-            чтобы сгенерировать персональные сообщения сразу для всей пачки молчунов.
+          <p className="text-sm text-slate-500 max-w-lg mx-auto">
+            Подключите amoCRM / Битрикс24 в один шаг («Подключить CRM / Wazzup»), загрузите
+            Excel / CSV, либо нажмите «Демо-выгрузка», чтобы сразу увидеть работу на примере.
           </p>
+          <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowConnectPanel(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer"
+            >
+              <Plug className="w-3.5 h-3.5" />
+              Подключить CRM
+            </button>
+            <button
+              type="button"
+              onClick={onOpenGuide}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              Пошаговая инструкция
+            </button>
+          </div>
         </div>
       ) : (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
@@ -470,18 +744,34 @@ export function BatchCrmView({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                  <th className="py-3 px-4">Лид</th>
+                  <th className="py-3 px-4">Лид / Сделка</th>
                   <th className="py-3 px-4 whitespace-nowrap">Канал · Этап</th>
                   <th className="py-3 px-4 whitespace-nowrap">Тишина</th>
                   <th className="py-3 px-4">Контекст</th>
-                  <th className="py-3 px-4 min-w-[320px]">Готовое сообщение (Wazzup / TG / MAX)</th>
+                  <th className="py-3 px-4 min-w-[340px]">Готовое сообщение (Wazzup / TG / MAX)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {leads.map((lead) => (
                   <tr key={lead.id} className="align-top">
-                    <td className="py-3.5 px-4 font-semibold text-slate-900 whitespace-nowrap">
-                      {lead.name}
+                    <td className="py-3.5 px-4 font-semibold text-slate-900">
+                      <div className="whitespace-nowrap">{lead.name}</div>
+                      {hasWazzupConfigured ? (
+                        <input
+                          type="text"
+                          value={lead.contactPhone ?? ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setLeads((prev) =>
+                              prev.map((row) =>
+                                row.id === lead.id ? { ...row, contactPhone: val } : row
+                              )
+                            );
+                          }}
+                          placeholder="Телефон / chatId"
+                          className="mt-1.5 w-36 px-2 py-1 text-[11px] font-normal bg-slate-50 border border-slate-200 rounded"
+                        />
+                      ) : null}
                     </td>
                     <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
                       <div>{lead.channel}</div>
@@ -495,43 +785,77 @@ export function BatchCrmView({
                     </td>
                     <td className="py-3.5 px-4">
                       {lead.generatedReply ? (
-                        <div className="flex items-start justify-between gap-3">
-                          <p className="text-sm text-slate-900 leading-relaxed">
-                            {lead.generatedReply}
-                          </p>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              disabled={shorteningId === lead.id}
-                              onClick={() => void handleShortenRow(lead.id, lead.generatedReply ?? '')}
-                              title="Сократить до 1–2 строк"
-                              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md whitespace-nowrap cursor-pointer disabled:opacity-50"
-                            >
-                              {shorteningId === lead.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Minimize2 className="w-3.5 h-3.5" />
-                              )}
-                              Короче
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleCopy(lead.id, lead.generatedReply ?? '')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md whitespace-nowrap cursor-pointer"
-                            >
-                              {copiedId === lead.id ? (
-                                <>
-                                  <Check className="w-3.5 h-3.5 text-emerald-700" />
-                                  Скопировано!
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3.5 h-3.5" />
-                                  Копировать
-                                </>
-                              )}
-                            </button>
+                        <div className="space-y-2">
+                          <div className="flex items-start justify-between gap-3">
+                            <p className="text-sm text-slate-900 leading-relaxed">
+                              {lead.generatedReply}
+                            </p>
+                            <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={shorteningId === lead.id}
+                                onClick={() => void handleShortenRow(lead.id, lead.generatedReply ?? '')}
+                                title="Сократить до 1–2 строк"
+                                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md whitespace-nowrap cursor-pointer disabled:opacity-50"
+                              >
+                                {shorteningId === lead.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Minimize2 className="w-3.5 h-3.5" />
+                                )}
+                                Короче
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(lead.id, lead.generatedReply ?? '')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md whitespace-nowrap cursor-pointer"
+                              >
+                                {copiedId === lead.id ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                    Скопировано!
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" />
+                                    Копировать
+                                  </>
+                                )}
+                              </button>
+                              {hasWazzupConfigured ? (
+                                <button
+                                  type="button"
+                                  disabled={sendingId === lead.id}
+                                  onClick={() => void handleSendRow(lead, 'wazzup')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-md whitespace-nowrap cursor-pointer disabled:opacity-50"
+                                >
+                                  <Send className="w-3 h-3" />
+                                  В Wazzup
+                                </button>
+                              ) : null}
+                              {hasCrmNoteConfigured && lead.dealId ? (
+                                <button
+                                  type="button"
+                                  disabled={sendingId === lead.id}
+                                  onClick={() =>
+                                    void handleSendRow(
+                                      lead,
+                                      crm === 'bitrix24' ? 'bitrix24_note' : 'amocrm_note'
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap cursor-pointer disabled:opacity-50"
+                                >
+                                  <Send className="w-3 h-3" />
+                                  В сделку
+                                </button>
+                              ) : null}
+                            </div>
                           </div>
+                          {lead.sentStatus ? (
+                            <div className="text-[11px] font-semibold text-emerald-700">
+                              ✓ {lead.sentStatus}
+                            </div>
+                          ) : null}
                         </div>
                       ) : (
                         <span className="text-xs text-slate-400">
