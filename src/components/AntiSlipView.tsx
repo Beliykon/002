@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   BadgePercent,
@@ -35,6 +35,10 @@ interface AntiSlipViewProps {
   onChannelChange: (channel: MessengerChannel) => void;
   companyAdvantage?: string;
   learnedContext?: LearnedKnowledgeSummary;
+  initialMode?: AntiSlipMode;
+  initialMarginObjection?: string;
+  initialDealAmount?: number;
+  onRecordSavedMargin?: (amountRub: number) => void;
 }
 
 export function AntiSlipView({
@@ -44,8 +48,12 @@ export function AntiSlipView({
   onChannelChange,
   companyAdvantage,
   learnedContext,
+  initialMode,
+  initialMarginObjection,
+  initialDealAmount,
+  onRecordSavedMargin,
 }: AntiSlipViewProps) {
-  const [mode, setMode] = useState<AntiSlipMode>('draft');
+  const [mode, setMode] = useState<AntiSlipMode>(initialMode ?? 'draft');
 
   // Draft check state
   const [draftText, setDraftText] = useState('');
@@ -57,13 +65,32 @@ export function AntiSlipView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Margin Defender state
-  const [dealAmount, setDealAmount] = useState(300000);
+  const [dealAmount, setDealAmount] = useState(initialDealAmount || 300000);
   const [marginPercent, setMarginPercent] = useState(25);
   const [requestedDiscount, setRequestedDiscount] = useState(10);
-  const [marginObjection, setMarginObjection] = useState('');
+  const [marginObjection, setMarginObjection] = useState(initialMarginObjection ?? '');
   const [marginResult, setMarginResult] = useState<MarginDefendResponse | null>(null);
+  const [marginRecorded, setMarginRecorded] = useState(false);
   const [isMarginLoading, setIsMarginLoading] = useState(false);
   const [marginError, setMarginError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialMode) setMode(initialMode);
+  }, [initialMode]);
+
+  useEffect(() => {
+    if (initialMarginObjection) {
+      setMarginObjection(initialMarginObjection);
+      setMarginResult(null);
+      setMarginRecorded(false);
+    }
+  }, [initialMarginObjection]);
+
+  useEffect(() => {
+    if (initialDealAmount && initialDealAmount > 0) {
+      setDealAmount(initialDealAmount);
+    }
+  }, [initialDealAmount]);
 
   // Cascade 3-step state
   const [cascadeContext, setCascadeContext] = useState('');
@@ -689,9 +716,31 @@ export function AntiSlipView({
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm font-medium text-slate-900">
-                  <span className="font-bold text-blue-700">Совет РОПа: </span>
-                  {marginResult.ropSummary}
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs sm:text-sm font-medium text-slate-900 flex-1 min-w-[220px]">
+                    <span className="font-bold text-blue-700">Совет РОПа: </span>
+                    {marginResult.ropSummary}
+                  </div>
+                  {onRecordSavedMargin ? (
+                    <button
+                      type="button"
+                      disabled={marginRecorded}
+                      onClick={() => {
+                        onRecordSavedMargin(marginResult.discountLossRub);
+                        setMarginRecorded(true);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        marginRecorded
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-900 text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      {marginRecorded
+                        ? `Зачтено +${marginResult.discountLossRub.toLocaleString('ru-RU')} ₽`
+                        : `Удержали скидку (+${marginResult.discountLossRub.toLocaleString('ru-RU')} ₽ в табло)`}
+                    </button>
+                  ) : null}
                 </div>
 
                 {marginResult.options.map((opt) => (

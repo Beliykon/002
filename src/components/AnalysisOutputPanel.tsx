@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AlertCircle,
+  ArrowRight,
+  BadgePercent,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -12,6 +14,7 @@ import {
   Minimize2,
   RefreshCw,
   ShieldAlert,
+  Swords,
   TrendingUp,
 } from 'lucide-react';
 import { postApi } from '../utils/api';
@@ -46,6 +49,9 @@ interface AnalysisOutputPanelProps {
   onSelectWinningScenario: (winner: ScenarioId | 'custom') => void;
   onRetry: () => void;
   onInsertDemoChat: () => void;
+  onRunDemoNow?: () => void;
+  onSendToMarginDefender?: (chatText: string) => void;
+  onPracticeInSimulator?: (chatText: string) => void;
   onUpdateScenarioMessage: (scenarioId: ScenarioId, message: string) => void;
 }
 
@@ -90,6 +96,9 @@ export function AnalysisOutputPanel({
   onSelectWinningScenario,
   onRetry,
   onInsertDemoChat,
+  onRunDemoNow,
+  onSendToMarginDefender,
+  onPracticeInSimulator,
   onUpdateScenarioMessage,
 }: AnalysisOutputPanelProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -248,48 +257,74 @@ export function AnalysisOutputPanel({
     return (
       <section
         aria-label="Готовность к анализу"
-        className="bg-white border border-slate-200 rounded-xl p-7 sm:p-8 flex flex-col justify-between min-h-[480px] shadow-2xs"
+        className="bg-white border border-slate-200 rounded-xl p-6 sm:p-7 flex flex-col justify-between min-h-[480px] shadow-2xs space-y-6"
       >
-        <div className="space-y-5 max-w-lg">
-          <div className="space-y-2">
+        <div className="space-y-4">
+          <div className="space-y-1.5">
             <h2 className="text-lg font-bold text-slate-900 tracking-tight">
-              Диагноз слива и 3 живых ответа появятся здесь
+              Посмотрите, как мёртвый чат оживает за 10 секунд
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Вставьте диалог из Wazzup, Telegram или MAX — текстом, скриншотом (`Ctrl+V`)
-              или голосовым файлом. Система учтет специфику вашей CRM (amoCRM / Битрикс24)
-              и подготовит 3 точечных сообщения без стоп-слов.
+              Вставьте диалог слева (текстом, скриншотом или голосовым) — или запустите готовый
+              разбор в один клик, чтобы сразу увидеть диагностику и 3 точечных ответа.
             </p>
           </div>
 
-          <div className="border-t border-slate-100 pt-5 space-y-3 text-sm text-slate-700">
-            <div className="flex items-baseline gap-3">
-              <span className="text-xs font-mono text-slate-400 tabular-nums">01</span>
-              <span>Диагноз слива и прогноз шанса на возврат</span>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-1">
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="text-xs font-bold text-red-700">
+                Было · Слив сделки на 180 000 ₽
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed italic">
+                «Добрый день! Напоминаю о себе, удалось ли ознакомиться с нашим КП? Подскажите,
+                предложение ещё актуально?»
+              </p>
+              <div className="text-[11px] font-medium text-slate-400">
+                Итог: прочитано, 6 дней тишины
+              </div>
             </div>
-            <div className="flex items-baseline gap-3">
-              <span className="text-xs font-mono text-slate-400 tabular-nums">02</span>
-              <span>3 сценария возврата с A/B-трекингом сработавшего варианта</span>
+
+            <div className="p-4 rounded-xl bg-[#0F172A] text-white border border-slate-800 space-y-2">
+              <div className="text-xs font-bold text-emerald-400">
+                Стало · Клиент ответил через 12 минут
+              </div>
+              <p className="text-xs text-slate-200 leading-relaxed">
+                «Сергей, без дожима: чтобы не грузить вас сметой целиком, сравнил 2 узких места
+                по окупаемости за 1 квартал. Прислать расчёт в 3 цифры или пока отложим?»
+              </p>
+              <div className="text-[11px] font-medium text-emerald-300">
+                Итог: созвон на следующий день
+              </div>
             </div>
-            <div className="flex items-baseline gap-3">
-              <span className="text-xs font-mono text-slate-400 tabular-nums">03</span>
-              <span>Второе касание через 4 дня + отработка возражений в 1 клик</span>
+          </div>
+
+          <div className="border-t border-slate-100 pt-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs text-slate-600">
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono text-slate-400 tabular-nums">01</span>
+              <span>Диагноз потери клиента + прогноз возврата</span>
             </div>
-            <div className="flex items-baseline gap-3">
-              <span className="text-xs font-mono text-slate-400 tabular-nums">04</span>
-              <span>Совет РОПа для менеджера на будущее</span>
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono text-slate-400 tabular-nums">02</span>
+              <span>3 сценария + каскад на День 1 / 4 / 10</span>
             </div>
           </div>
         </div>
 
-        <div className="pt-6 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <span className="text-xs text-slate-500">Проверить работу прямо сейчас:</span>
+        <div className="pt-5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
             onClick={onInsertDemoChat}
-            className="px-4 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
           >
-            Вставить демо-чат
+            Просто вставить текст
+          </button>
+          <button
+            type="button"
+            onClick={onRunDemoNow ?? onInsertDemoChat}
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Показать магию на примере (1 клик)
+            <ArrowRight className="w-4 h-4" />
           </button>
         </div>
       </section>
@@ -640,10 +675,37 @@ export function AnalysisOutputPanel({
         ) : null}
       </div>
 
-      {/* 6. Совет РОПа */}
-      <div className="bg-slate-100/80 border border-slate-200 rounded-xl px-5 py-3.5 flex flex-wrap items-baseline gap-2 text-sm">
-        <span className="font-bold text-slate-900 shrink-0">Совет РОПа:</span>
-        <span className="text-slate-700">{result.ropTip}</span>
+      {/* 6. Совет РОПа + бесшовные переходы */}
+      <div className="bg-slate-100/80 border border-slate-200 rounded-xl px-5 py-3.5 space-y-3">
+        <div className="flex flex-wrap items-baseline gap-2 text-sm">
+          <span className="font-bold text-slate-900 shrink-0">Совет РОПа:</span>
+          <span className="text-slate-700">{result.ropTip}</span>
+        </div>
+
+        {(onSendToMarginDefender || onPracticeInSimulator) ? (
+          <div className="pt-2.5 border-t border-slate-200/80 flex flex-wrap items-center gap-2">
+            {onSendToMarginDefender ? (
+              <button
+                type="button"
+                onClick={() => onSendToMarginDefender(chatText)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
+              >
+                <BadgePercent className="w-3.5 h-3.5 text-amber-600" />
+                Защитить цену от скидки →
+              </button>
+            ) : null}
+            {onPracticeInSimulator ? (
+              <button
+                type="button"
+                onClick={() => onPracticeInSimulator(chatText)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+              >
+                <Swords className="w-3.5 h-3.5 text-emerald-400" />
+                Отработать этого клиента в Тренажёре →
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </motion.section>
   );

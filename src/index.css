@@ -23,6 +23,27 @@
   font-variant-numeric: tabular-nums;
 }
 
+.messenger-canvas {
+  background-color: #0e1621;
+  background-image:
+    radial-gradient(rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    radial-gradient(rgba(16, 185, 129, 0.04) 1px, transparent 1px);
+  background-size: 24px 24px;
+  background-position: 0 0, 12px 12px;
+}
+
+@keyframes ecg-dash {
+  to {
+    stroke-dashoffset: -120;
+  }
+}
+
+.ecg-pulse-active {
+  stroke-dasharray: 42 78;
+  stroke-dashoffset: 0;
+  animation: ecg-dash 2.2s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

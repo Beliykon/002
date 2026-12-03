@@ -35,6 +35,18 @@ const HISTORY_STORAGE_KEY = 'reanimator_history_2027_v2';
 const CHECK_STORAGE_KEY = 'reanimator_avg_check_v1';
 const ADVANTAGE_STORAGE_KEY = 'reanimator_company_advantage_v1';
 const LEARNED_KB_STORAGE_KEY = 'reanimator_learned_kb_v1';
+const SAVED_MARGIN_STORAGE_KEY = 'reanimator_saved_margin_v1';
+
+function loadSavedMarginRub(): number {
+  try {
+    const raw = localStorage.getItem(SAVED_MARGIN_STORAGE_KEY);
+    if (!raw) return 0;
+    const num = Number(raw);
+    return Number.isFinite(num) && num >= 0 ? num : 0;
+  } catch {
+    return 0;
+  }
+}
 
 function loadSavedLearnedItems(): LearnedMaterialItem[] {
   try {
@@ -103,6 +115,13 @@ export default function App() {
 
   const [history, setHistory] = useState<SavedAnalysisRecord[]>(loadSavedHistory);
   const [learnedItems, setLearnedItems] = useState<LearnedMaterialItem[]>(loadSavedLearnedItems);
+  const [savedMarginRub, setSavedMarginRub] = useState<number>(loadSavedMarginRub);
+  const [antiSlipBridge, setAntiSlipBridge] = useState<{
+    mode: 'draft' | 'margin' | 'cascade';
+    objection?: string;
+    dealAmount?: number;
+  } | null>(null);
+  const [simulatorFocusId, setSimulatorFocusId] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -119,6 +138,14 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [learnedItems]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SAVED_MARGIN_STORAGE_KEY, String(savedMarginRub));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [savedMarginRub]);
 
   const learnedContext = useMemo<LearnedKnowledgeSummary>(() => {
     const unique = (arr: string[]) =>
@@ -181,6 +208,12 @@ export default function App() {
     setActiveView('workspace');
   };
 
+  const handleSelectView = (view: AppView) => {
+    if (view !== 'antislip') setAntiSlipBridge(null);
+    if (view !== 'simulator') setSimulatorFocusId(null);
+    setActiveView(view);
+  };
+
   const handleInsertDemoChat = () => {
     const demo = DEMO_CHATS[segment];
     setChatText(demo.chatText);
@@ -190,20 +223,32 @@ export default function App() {
     setError(null);
   };
 
-  const handleAnalyze = async () => {
-    if (chatText.trim().length < 15 || isLoading) return;
+  const runAnalysis = async (override?: {
+    chatText?: string;
+    segment?: SalesSegment;
+    channel?: MessengerChannel;
+    crm?: CrmSystem;
+    silenceBucket?: SilenceBucket;
+  }) => {
+    const nextChatText = override?.chatText ?? chatText;
+    const nextSegment = override?.segment ?? segment;
+    const nextChannel = override?.channel ?? channel;
+    const nextCrm = override?.crm ?? crm;
+    const nextSilenceBucket = override?.silenceBucket ?? silenceBucket;
+
+    if (nextChatText.trim().length < 15 || isLoading) return;
 
     setIsLoading(true);
     setError(null);
 
     try {
-      const trimmedChat = chatText.trim();
+      const trimmedChat = nextChatText.trim();
       const payload: AnalyzeRequest = {
         chatText: trimmedChat,
-        segment,
-        silenceBucket,
-        channel,
-        crm,
+        segment: nextSegment,
+        silenceBucket: nextSilenceBucket,
+        channel: nextChannel,
+        crm: nextCrm,
         companyAdvantage: companyAdvantage.trim() || undefined,
         learnedContext,
       };
@@ -224,10 +269,10 @@ export default function App() {
       const record: SavedAnalysisRecord = {
         id: newId,
         createdAt: new Date().toISOString(),
-        segment,
-        channel,
-        crm,
-        silenceBucket,
+        segment: nextSegment,
+        channel: nextChannel,
+        crm: nextCrm,
+        silenceBucket: nextSilenceBucket,
         chatPreview: firstLine.slice(0, 120),
         chatText: trimmedChat,
         rescued: false,
@@ -246,9 +291,9 @@ export default function App() {
         const { item: localItem } = runLocalLearnMaterial({
           text: trimmedChat,
           kind: 'auto',
-          segment,
-          channel,
-          crm,
+          segment: nextSegment,
+          channel: nextChannel,
+          crm: nextCrm,
         });
         if (data.diagnosis?.verdict && !localItem.objections.length) {
           localItem.objections = [data.diagnosis.verdict.slice(0, 110)];
@@ -260,9 +305,9 @@ export default function App() {
           void postApi<LearnMaterialResponse>('/api/learn-material', {
             text: trimmedChat,
             kind: 'auto',
-            segment,
-            channel,
-            crm,
+            segment: nextSegment,
+            channel: nextChannel,
+            crm: nextCrm,
           } satisfies LearnMaterialRequest)
             .then((res) => {
               if (res.item?.scenario) {
@@ -283,6 +328,76 @@ export default function App() {
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleAnalyze = () => {
+    void runAnalysis();
+  };
+
+  const handleRunDemoNow = () => {
+    const demo = DEMO_CHATS[segment];
+    setChatText(demo.chatText);
+    setChannel(demo.channel);
+    setCrm(demo.crm);
+    setSilenceBucket(demo.silenceBucket);
+    setError(null);
+    void runAnalysis({
+      chatText: demo.chatText,
+      segment,
+      channel: demo.channel,
+      crm: demo.crm,
+      silenceBucket: demo.silenceBucket,
+    });
+  };
+
+  const handleSendToMarginDefender = (sourceChat: string) => {
+    const snippet = sourceChat.trim().slice(0, 420);
+    setAntiSlipBridge({
+      mode: 'margin',
+      objection: snippet || 'Просят скидку или сравнивают с конкурентом',
+      dealAmount: averageCheck > 0 ? averageCheck : undefined,
+    });
+    setActiveView('antislip');
+  };
+
+  const handlePracticeInSimulator = (sourceChat: string) => {
+    const trimmed = sourceChat.trim();
+    if (trimmed.length >= 20) {
+      const { item } = runLocalLearnMaterial({
+        text: trimmed,
+        kind: 'dialogue',
+        segment,
+        channel,
+        crm,
+      });
+      if (result?.diagnosis?.verdict && !item.objections.length) {
+        item.objections = [result.diagnosis.verdict.slice(0, 110)];
+      }
+      addOrUpdateLearnedItem(item);
+      setSimulatorFocusId(item.scenario.id);
+
+      if (!isStaticHostingWithoutBackend()) {
+        void postApi<LearnMaterialResponse>('/api/learn-material', {
+          text: trimmed,
+          kind: 'dialogue',
+          segment,
+          channel,
+          crm,
+        } satisfies LearnMaterialRequest)
+          .then((res) => {
+            if (res.item?.scenario) {
+              addOrUpdateLearnedItem(res.item);
+              setSimulatorFocusId(res.item.scenario.id);
+            }
+          })
+          .catch(() => {
+            // Keep local scenario
+          });
+      }
+    } else {
+      setSimulatorFocusId(null);
+    }
+    setActiveView('simulator');
   };
 
   const handleToggleRescued = (id: string) => {
@@ -393,7 +508,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       <TopBar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={handleSelectView}
         onNewAnalysis={handleNewAnalysis}
         historyCount={history.length}
       />
@@ -404,6 +519,7 @@ export default function App() {
           onAverageCheckChange={handleAverageCheckChange}
           analyzedCount={history.length}
           rescuedCount={rescuedCount}
+          savedMarginRub={savedMarginRub}
         />
 
         {activeView === 'workspace' ? (
@@ -449,6 +565,9 @@ export default function App() {
                 }}
                 onRetry={handleAnalyze}
                 onInsertDemoChat={handleInsertDemoChat}
+                onRunDemoNow={handleRunDemoNow}
+                onSendToMarginDefender={handleSendToMarginDefender}
+                onPracticeInSimulator={handlePracticeInSimulator}
                 onUpdateScenarioMessage={handleUpdateScenarioMessage}
               />
             </div>
@@ -463,6 +582,10 @@ export default function App() {
             onChannelChange={setChannel}
             companyAdvantage={companyAdvantage}
             learnedContext={learnedContext}
+            initialMode={antiSlipBridge?.mode}
+            initialMarginObjection={antiSlipBridge?.objection}
+            initialDealAmount={antiSlipBridge?.dealAmount}
+            onRecordSavedMargin={(amountRub) => setSavedMarginRub((prev) => prev + amountRub)}
           />
         ) : null}
 
@@ -474,7 +597,7 @@ export default function App() {
             onCrmChange={setCrm}
             companyAdvantage={companyAdvantage}
             learnedContext={learnedContext}
-            onOpenGuide={() => setActiveView('guide')}
+            onOpenGuide={() => handleSelectView('guide')}
           />
         ) : null}
 
@@ -488,6 +611,7 @@ export default function App() {
             onAddLearnedItem={addOrUpdateLearnedItem}
             onRemoveLearnedItem={removeLearnedItem}
             onClearLearnedItems={() => setLearnedItems([])}
+            focusScenarioId={simulatorFocusId}
           />
         ) : null}
 
