@@ -18,6 +18,7 @@ import { DEMO_CRM_LEADS } from '../data/presets';
 import { postApi } from '../utils/api';
 import type {
   BatchReanimateRequest,
+  BusinessProfile,
   CrmLeadRow,
   CrmRadarRequest,
   CrmRadarResponse,
@@ -37,6 +38,7 @@ interface BatchCrmViewProps {
   onCrmChange: (crm: CrmSystem) => void;
   companyAdvantage: string;
   learnedContext?: LearnedKnowledgeSummary;
+  businessProfile?: BusinessProfile;
   onOpenGuide: () => void;
 }
 
@@ -137,6 +139,7 @@ export function BatchCrmView({
   onCrmChange,
   companyAdvantage,
   learnedContext,
+  businessProfile,
   onOpenGuide,
 }: BatchCrmViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -263,6 +266,7 @@ export function BatchCrmView({
           lastMessage,
         })),
         learnedContext,
+        businessProfile,
       };
 
       const data = await postApi<{ items?: Array<{ id: string; message: string }> }>(

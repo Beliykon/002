@@ -14,6 +14,38 @@ export interface ReanimationScenario {
   message: string;
 }
 
+export interface BusinessProfile {
+  companyName: string;
+  niche: string;
+  maxDiscountPercent: number;
+  barterBonuses: string;
+  competitorAdvantages: string;
+  casesWithNumbers: string;
+  nicheTermsAndBans: string;
+}
+
+export interface ClientProfile {
+  lprRole: string;
+  psychotype: string;
+  decisionTrigger: string;
+}
+
+export interface ChannelSwitchPlan {
+  bestTimeWindow: string;
+  altChannel: string;
+  fallbackMessage: string;
+}
+
+export interface ClientMemoryEntry {
+  clientKey: string;
+  clientName: string;
+  touchesCount: number;
+  lastVerdict: string;
+  lastChannel: MessengerChannel;
+  lastUpdatedAt: string;
+  notes: string[];
+}
+
 export interface DiagnosisResult {
   verdict: string;
   chanceLevel: ChanceLevel;
@@ -22,6 +54,8 @@ export interface DiagnosisResult {
 
 export interface AnalysisResult {
   diagnosis: DiagnosisResult;
+  clientProfile?: ClientProfile;
+  channelSwitchPlan?: ChannelSwitchPlan;
   scenarios: ReanimationScenario[];
   followUpMessage: string;
   ropTip: string;
@@ -35,11 +69,19 @@ export interface AnalyzeRequest {
   crm: CrmSystem;
   companyAdvantage?: string;
   learnedContext?: LearnedKnowledgeSummary;
+  businessProfile?: BusinessProfile;
+  clientMemorySummary?: string;
 }
 
 export interface ExtractChatRequest {
   imageBase64: string;
   mimeType: string;
+}
+
+export interface ExtractChatResponse {
+  chatText: string;
+  docType?: 'chat' | 'competitor_kp';
+  competitorInsights?: string;
 }
 
 export interface TranscribeAudioRequest {
@@ -54,6 +96,7 @@ export interface ObjectionReplyRequest {
   objection: ObjectionType;
   companyAdvantage?: string;
   learnedContext?: LearnedKnowledgeSummary;
+  businessProfile?: BusinessProfile;
 }
 
 export interface DraftCheckRequest {
@@ -62,6 +105,7 @@ export interface DraftCheckRequest {
   channel: MessengerChannel;
   contextText?: string;
   learnedContext?: LearnedKnowledgeSummary;
+  businessProfile?: BusinessProfile;
 }
 
 export interface DraftCheckResult {
@@ -98,6 +142,7 @@ export interface BatchReanimateRequest {
     lastMessage: string;
   }>;
   learnedContext?: LearnedKnowledgeSummary;
+  businessProfile?: BusinessProfile;
 }
 
 export interface MarginDefendRequest {
@@ -109,6 +154,7 @@ export interface MarginDefendRequest {
   channel: MessengerChannel;
   companyAdvantage?: string;
   learnedContext?: LearnedKnowledgeSummary;
+  businessProfile?: BusinessProfile;
 }
 
 export interface MarginDefendOption {
@@ -133,6 +179,7 @@ export interface CascadeRequest {
   primaryChannel: MessengerChannel;
   companyAdvantage?: string;
   learnedContext?: LearnedKnowledgeSummary;
+  businessProfile?: BusinessProfile;
 }
 
 export interface CascadeStep {
@@ -249,6 +296,7 @@ export interface SimulatorTurnRequest {
   currentScore?: number;
   customScenario?: SimulatorScenarioConfig;
   learnedContext?: LearnedKnowledgeSummary;
+  businessProfile?: BusinessProfile;
 }
 
 export interface SimulatorTurnResponse {
@@ -288,6 +336,31 @@ export interface TeamSummaryResult {
   scriptFix: string;
 }
 
+export interface ManagerAuditRow {
+  managerName: string;
+  dialoguesCount: number;
+  score: number;
+  leakRub: number;
+  mainMistake: string;
+  nextShiftAction: string;
+}
+
+export interface ShiftAuditRequest {
+  rawTranscripts: string;
+  segment: SalesSegment;
+  averageCheck: number;
+  businessProfile?: BusinessProfile;
+}
+
+export interface ShiftAuditResult {
+  shiftScore: number;
+  totalDialogues: number;
+  totalLeakRub: number;
+  topMistake: string;
+  ownerSummary: string;
+  managers: ManagerAuditRow[];
+}
+
 export interface SavedAnalysisRecord {
   id: string;
   createdAt: string;
@@ -297,6 +370,7 @@ export interface SavedAnalysisRecord {
   silenceBucket: SilenceBucket;
   chatPreview: string;
   chatText: string;
+  clientName?: string;
   rescued: boolean;
   winningScenario?: ScenarioId | 'custom' | null;
   result: AnalysisResult;

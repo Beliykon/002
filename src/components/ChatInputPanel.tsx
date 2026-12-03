@@ -1,18 +1,26 @@
-import { useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 import {
   AlertTriangle,
+  Briefcase,
   ChevronDown,
   ChevronUp,
+  FileSpreadsheet,
   FileText,
+  History,
   ImagePlus,
   Loader2,
   Mic,
   Sparkles,
+  Square,
 } from 'lucide-react';
+import { countFilledBusinessBlocks } from '../data/businessPresets';
 import { detectStopPhrases } from '../data/presets';
 import { postApi } from '../utils/api';
 import type {
+  BusinessProfile,
+  ClientMemoryEntry,
   CrmSystem,
+  ExtractChatResponse,
   MessengerChannel,
   SalesSegment,
   SilenceBucket,
@@ -31,6 +39,9 @@ interface ChatInputPanelProps {
   onChatTextChange: (value: string) => void;
   companyAdvantage: string;
   onCompanyAdvantageChange: (value: string) => void;
+  businessProfile: BusinessProfile;
+  onOpenBusinessProfile: () => void;
+  matchedClientMemory?: ClientMemoryEntry | null;
   onInsertDemoChat: () => void;
   onAnalyze: () => void;
   isLoading: boolean;
@@ -62,6 +73,9 @@ export function ChatInputPanel({
   onChatTextChange,
   companyAdvantage,
   onCompanyAdvantageChange,
+  businessProfile,
+  onOpenBusinessProfile,
+  matchedClientMemory,
   onInsertDemoChat,
   onAnalyze,
   isLoading,
@@ -69,16 +83,33 @@ export function ChatInputPanel({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const textFileInputRef = useRef<HTMLInputElement>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
 
   const [isExtractingImage, setIsExtractingImage] = useState(false);
   const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const [competitorKpInsight, setCompetitorKpInsight] = useState<string | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [showAdvantage, setShowAdvantage] = useState(() => companyAdvantage.trim().length > 0);
 
+  const filledBusinessBlocks = countFilledBusinessBlocks(businessProfile);
   const detectedStopPhrases = detectStopPhrases(chatText);
   const isMediaBusy = isExtractingImage || isTranscribingAudio;
-  const canSubmit = chatText.trim().length >= 15 && !isLoading && !isMediaBusy;
+  const canSubmit = chatText.trim().length >= 15 && !isLoading && !isMediaBusy && !isRecordingVoice;
+
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+        mediaRecorderRef.current.stream.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
 
   const readBase64 = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -104,17 +135,21 @@ export function ChatInputPanel({
 
     setIsExtractingImage(true);
     setMediaError(null);
+    setCompetitorKpInsight(null);
 
     try {
       const base64 = await readBase64(file);
-      const data = await postApi<{ chatText?: string }>('/api/extract-chat', {
+      const data = await postApi<ExtractChatResponse>('/api/extract-chat', {
         imageBase64: base64,
         mimeType: file.type,
       });
       if (!data.chatText) {
-        throw new Error('Не удалось распознать переписку со скриншота.');
+        throw new Error('Не удалось распознать переписку или КП со скриншота.');
       }
 
+      if (data.docType === 'competitor_kp' && data.competitorInsights) {
+        setCompetitorKpInsight(data.competitorInsights);
+      }
       onChatTextChange(data.chatText);
     } catch (err) {
       setMediaError(err instanceof Error ? err.message : 'Ошибка распознавания скриншота.');
@@ -180,6 +215,61 @@ export function ChatInputPanel({
       setMediaError(err instanceof Error ? err.message : 'Ошибка расшифровки аудио.');
     } finally {
       setIsTranscribingAudio(false);
+    }
+  };
+
+  const toggleVoiceRecording = async () => {
+    if (isRecordingVoice) {
+      if (recordTimerRef.current) {
+        window.clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
+      setIsRecordingVoice(false);
+      mediaRecorderRef.current?.stop();
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setMediaError('Запись с микрофона не поддерживается браузером — загрузите аудиофайл.');
+      return;
+    }
+
+    setMediaError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredMime = MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+          ? 'audio/mp4'
+          : '';
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blobType = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: blobType });
+        if (blob.size > 500) {
+          const ext = blobType.includes('mp4') ? 'm4a' : 'webm';
+          const file = new File([blob], `voice_note.${ext}`, { type: blobType });
+          void processAudioFile(file);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecordingSec(0);
+      setIsRecordingVoice(true);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordingSec((s) => s + 1);
+      }, 1000);
+    } catch {
+      setMediaError('Нет доступа к микрофону. Разрешите запись или загрузите файл OGG/MP3.');
     }
   };
 
@@ -373,8 +463,9 @@ export function ChatInputPanel({
 
             <button
               type="button"
-              disabled={isMediaBusy}
+              disabled={isMediaBusy || isRecordingVoice}
               onClick={() => imageInputRef.current?.click()}
+              title="Распознать переписку или КП конкурента со скриншота"
               className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               {isExtractingImage ? (
@@ -385,14 +476,14 @@ export function ChatInputPanel({
               ) : (
                 <>
                   <ImagePlus className="w-3.5 h-3.5" />
-                  Скриншот
+                  Скрин / КП
                 </>
               )}
             </button>
 
             <button
               type="button"
-              disabled={isMediaBusy}
+              disabled={isMediaBusy || isRecordingVoice}
               onClick={() => audioInputRef.current?.click()}
               className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
@@ -404,7 +495,30 @@ export function ChatInputPanel({
               ) : (
                 <>
                   <Mic className="w-3.5 h-3.5" />
-                  Голосовое
+                  Голос. файл
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={isMediaBusy}
+              onClick={() => void toggleVoiceRecording()}
+              className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                isRecordingVoice
+                  ? 'bg-red-600 text-white'
+                  : 'text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200'
+              }`}
+            >
+              {isRecordingVoice ? (
+                <>
+                  <Square className="w-3 h-3 fill-current" />
+                  Стоп 0:{String(recordingSec).padStart(2, '0')}
+                </>
+              ) : (
+                <>
+                  <Mic className="w-3.5 h-3.5 text-emerald-700" />
+                  Надиктовать
                 </>
               )}
             </button>
@@ -446,6 +560,29 @@ export function ChatInputPanel({
 
         {mediaError ? <p className="mt-2 text-xs text-red-700">{mediaError}</p> : null}
 
+        {competitorKpInsight ? (
+          <div className="mt-2.5 p-3 rounded-lg border border-blue-200 bg-blue-50/70 flex items-start gap-2.5">
+            <FileSpreadsheet className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+            <div className="text-xs text-blue-950 leading-relaxed">
+              <span className="font-bold block">Распознано КП конкурента:</span>
+              {competitorKpInsight}
+            </div>
+          </div>
+        ) : null}
+
+        {matchedClientMemory ? (
+          <div className="mt-2.5 p-3 rounded-lg border border-emerald-200 bg-emerald-50/70 flex items-start gap-2.5">
+            <History className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+            <div className="text-xs text-emerald-950 leading-relaxed">
+              <span className="font-bold">
+                Память по клиенту «{matchedClientMemory.clientName}» (разборов:{' '}
+                {matchedClientMemory.touchesCount}):
+              </span>{' '}
+              {matchedClientMemory.lastVerdict}
+            </div>
+          </div>
+        ) : null}
+
         {detectedStopPhrases.length > 0 ? (
           <div className="mt-2.5 p-3 rounded-lg border border-amber-200 bg-amber-50/70 flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
@@ -479,14 +616,37 @@ export function ChatInputPanel({
         </div>
       </div>
 
-      <div className="border-t border-slate-100 pt-3">
+      <div className="border-t border-slate-100 pt-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <Briefcase className="w-4 h-4 text-blue-700 shrink-0" />
+            <div className="text-xs">
+              <div className="font-semibold text-slate-900 truncate">
+                {businessProfile.companyName.trim() || 'Паспорт вашего бизнеса'}
+              </div>
+              <div className="text-slate-500">
+                {filledBusinessBlocks > 0
+                  ? `Настроен: ${filledBusinessBlocks} из 5 блоков (маржа, конкуренты, кейсы)`
+                  : 'Задайте маржу, кейсы и отстройку от конкурентов за 2 мин'}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenBusinessProfile}
+            className="px-3 py-1.5 text-xs font-semibold text-blue-700 bg-white hover:bg-blue-50 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {filledBusinessBlocks > 0 ? 'Изменить' : 'Обучить под бизнес'}
+          </button>
+        </div>
+
         <button
           type="button"
           onClick={() => setShowAdvantage((v) => !v)}
           className="w-full flex items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900 py-1 cursor-pointer"
         >
           <span>
-            Козырь компании для Варианта 1
+            Разовый козырь для Варианта 1
             {companyAdvantage.trim() ? ' (настроен)' : ' (необязательно)'}
           </span>
           {showAdvantage ? (
@@ -497,7 +657,7 @@ export function ChatInputPanel({
         </button>
 
         {showAdvantage ? (
-          <div className="mt-2">
+          <div>
             <input
               type="text"
               maxLength={240}

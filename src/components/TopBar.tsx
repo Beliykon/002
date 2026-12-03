@@ -20,7 +20,7 @@ export function TopBar({
     { id: 'antislip', label: 'Анти-слив' },
     { id: 'crm', label: 'База CRM' },
     { id: 'simulator', label: 'Тренажер' },
-    { id: 'history', label: 'История', count: historyCount },
+    { id: 'history', label: 'История и аудит', count: historyCount },
     { id: 'guide', label: 'Подключение' },
   ];
 

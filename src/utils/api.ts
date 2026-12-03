@@ -6,6 +6,7 @@ import {
   runLocalLearnMaterial,
   runLocalMarginDefend,
   runLocalObjection,
+  runLocalShiftAudit,
   runLocalShorten,
   runLocalSimulateTurn,
   runLocalTeamSummary,
@@ -18,6 +19,7 @@ import type {
   LearnMaterialRequest,
   MarginDefendRequest,
   ObjectionReplyRequest,
+  ShiftAuditRequest,
   ShortenRequest,
   SimulatorTurnRequest,
   SimulatorTurnResponse,
@@ -65,6 +67,8 @@ function handleStaticFallback<TRes>(path: string, payload: unknown): TRes | null
       return runLocalMarginDefend(payload as MarginDefendRequest) as TRes;
     case '/api/cascade':
       return runLocalCascade(payload as CascadeRequest) as TRes;
+    case '/api/shift-audit':
+      return runLocalShiftAudit(payload as ShiftAuditRequest) as TRes;
     case '/api/crm/radar':
     case '/api/crm/send':
       throw new Error(

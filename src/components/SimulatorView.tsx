@@ -19,6 +19,7 @@ import { postApi, streamSimulatorTurn } from '../utils/api';
 import { getScenarioAvatar } from '../utils/clientAvatars';
 import { DealPulseEcg } from './DealPulseEcg';
 import type {
+  BusinessProfile,
   CrmSystem,
   LearnedKnowledgeSummary,
   LearnedMaterialItem,
@@ -38,6 +39,7 @@ interface SimulatorViewProps {
   crm: CrmSystem;
   learnedItems: LearnedMaterialItem[];
   learnedContext: LearnedKnowledgeSummary;
+  businessProfile?: BusinessProfile;
   onAddLearnedItem: (item: LearnedMaterialItem) => void;
   onRemoveLearnedItem: (id: string) => void;
   onClearLearnedItems: () => void;
@@ -160,6 +162,7 @@ export function SimulatorView({
   crm,
   learnedItems,
   learnedContext,
+  businessProfile,
   onAddLearnedItem,
   onRemoveLearnedItem,
   onClearLearnedItems,
@@ -369,6 +372,7 @@ export function SimulatorView({
           currentScore: score,
           customScenario: currentScenario.isLearned ? currentScenario : undefined,
           learnedContext,
+          businessProfile,
         } satisfies SimulatorTurnRequest,
         (partialReply) => {
           setStreamingReply(partialReply);

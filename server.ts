@@ -7,8 +7,11 @@ import type {
   AnalysisResult,
   AnalyzeRequest,
   BatchReanimateRequest,
+  BusinessProfile,
   CascadeRequest,
   CascadeResponse,
+  ChannelSwitchPlan,
+  ClientProfile,
   CrmLeadRow,
   CrmRadarRequest,
   CrmSendRequest,
@@ -21,6 +24,8 @@ import type {
   MarginDefendRequest,
   ObjectionReplyRequest,
   ObjectionType,
+  ShiftAuditRequest,
+  ShiftAuditResult,
   ShortenRequest,
   SimulatorScenarioConfig,
   SimulatorTurnRequest,
@@ -181,6 +186,33 @@ function formatLearnedContextBlock(ctx?: LearnedKnowledgeSummary): string {
   return `НАКОПЛЕННАЯ БАЗА ЗНАНИЙ ИЗ СКРИПТОВ И ДИАЛОГОВ ПОЛЬЗОВАТЕЛЯ (используй как приоритетный контекст):\n${parts.join('\n')}`;
 }
 
+function formatBusinessProfileBlock(profile?: BusinessProfile): string {
+  if (!profile) return '';
+  const parts: string[] = [];
+  if (profile.companyName?.trim() || profile.niche?.trim()) {
+    parts.push(
+      `Компания и ниша: ${[profile.companyName?.trim(), profile.niche?.trim()].filter(Boolean).join(' — ')}`
+    );
+  }
+  if (typeof profile.maxDiscountPercent === 'number') {
+    parts.push(`Красная линия маржи (макс. скидка): ${profile.maxDiscountPercent}% — старайся не давать деньгами, меняй на бонусы.`);
+  }
+  if (profile.barterBonuses?.trim()) {
+    parts.push(`Чем заменяем скидку (бартерные бонусы): ${profile.barterBonuses.trim().slice(0, 400)}`);
+  }
+  if (profile.competitorAdvantages?.trim()) {
+    parts.push(`Отстройка от конкурентов (почему у них дешевле): ${profile.competitorAdvantages.trim().slice(0, 450)}`);
+  }
+  if (profile.casesWithNumbers?.trim()) {
+    parts.push(`Живые кейсы с цифрами: ${profile.casesWithNumbers.trim().slice(0, 450)}`);
+  }
+  if (profile.nicheTermsAndBans?.trim()) {
+    parts.push(`Словарь ниши и запреты компании: ${profile.nicheTermsAndBans.trim().slice(0, 400)}`);
+  }
+  if (parts.length === 0) return '';
+  return `ПАСПОРТ БИЗНЕСА ПОЛЬЗОВАТЕЛЯ (обязательно говори языком этой компании и используй её аргументы):\n${parts.join('\n')}`;
+}
+
 const SYSTEM_INSTRUCTION = `Ты — директор по продажам (РОП) с 17-летним опытом работы на рынке РФ и эксперт по современной психологии продаж 2027 года. Твоя задача — вернуть в диалог зависшего клиента из мессенджеров (Wazzup в amoCRM/Битрикс24, Telegram, национальный мессенджер MAX) без манипуляций, спама и дожима.
 
 КОНТЕКСТ ПРОДАЖ 2027 ГОДА В РФ:
@@ -218,6 +250,14 @@ const SYSTEM_INSTRUCTION = `Ты — директор по продажам (Р�
    Ультра-короткое (1-2 предложения) контрольное сообщение, если клиент снова промолчал после первого возврата. Без обид и упреков, с простым выходом из диалога или выбором из 2 цифр.
 6. ropTip:
    Совет РОПа ровно в 1 короткую строку: что менеджеру нужно поправить в диалогах на будущее, чтобы не плодить молчунов.
+7. clientProfile (психологический профиль ЛПР):
+   - lprRole: кто перед нами (например, «Собственник / ЛПР», «Снабженец — ищет цену ниже», «Технарь», «Частный покупатель»).
+   - psychotype: психотип клиента (3–6 слов, например, «Скептик-прагматик, боится доплат»).
+   - decisionTrigger: что реально сдвинет этого человека к следующему шагу (1 короткая фраза).
+8. channelSwitchPlan (если клиент не ответит в течение 48 часов):
+   - bestTimeWindow: оптимальное деловое окно для касания (например, «Вт / Чт, 10:15–11:45»).
+   - altChannel: куда мягко переключить формат (например, «MAX / 20-сек голосовое» или «Короткий звонок»).
+   - fallbackMessage: короткое 1-строчное сообщение для другого канала без спама и без слова «актуально».
 
 Если в тексте чата есть имя клиента — естественно используй его. Отвечай строго на русском языке.`;
 
@@ -232,6 +272,24 @@ const ANALYSIS_SCHEMA = {
         chanceNote: { type: Type.STRING },
       },
       required: ['verdict', 'chanceLevel', 'chanceNote'],
+    },
+    clientProfile: {
+      type: Type.OBJECT,
+      properties: {
+        lprRole: { type: Type.STRING },
+        psychotype: { type: Type.STRING },
+        decisionTrigger: { type: Type.STRING },
+      },
+      required: ['lprRole', 'psychotype', 'decisionTrigger'],
+    },
+    channelSwitchPlan: {
+      type: Type.OBJECT,
+      properties: {
+        bestTimeWindow: { type: Type.STRING },
+        altChannel: { type: Type.STRING },
+        fallbackMessage: { type: Type.STRING },
+      },
+      required: ['bestTimeWindow', 'altChannel', 'fallbackMessage'],
     },
     scenario1: {
       type: Type.OBJECT,
@@ -251,7 +309,16 @@ const ANALYSIS_SCHEMA = {
     followUpMessage: { type: Type.STRING },
     ropTip: { type: Type.STRING },
   },
-  required: ['diagnosis', 'scenario1', 'scenario2', 'scenario3', 'followUpMessage', 'ropTip'],
+  required: [
+    'diagnosis',
+    'clientProfile',
+    'channelSwitchPlan',
+    'scenario1',
+    'scenario2',
+    'scenario3',
+    'followUpMessage',
+    'ropTip',
+  ],
 };
 
 interface RawGeminiResponse {
@@ -260,6 +327,8 @@ interface RawGeminiResponse {
     chanceLevel: 'Высокий' | 'Средний' | 'Низкий';
     chanceNote: string;
   };
+  clientProfile?: ClientProfile;
+  channelSwitchPlan?: ChannelSwitchPlan;
   scenario1: { message: string };
   scenario2: { message: string };
   scenario3: { message: string };
@@ -368,13 +437,20 @@ async function startServer() {
           : 'Не указан';
 
       const learnedBlock = formatLearnedContextBlock(body.learnedContext);
+      const businessBlock = formatBusinessProfileBlock(body.businessProfile);
+      const memoryBlock =
+        typeof body.clientMemorySummary === 'string' && body.clientMemorySummary.trim()
+          ? `ИСТОРИЯ КАСАНИЙ С ЭТИМ КЛИЕНТОМ (учитывай прошлые детали, не повторяй старые ошибки):\n${body.clientMemorySummary.trim().slice(0, 600)}`
+          : '';
       const userPrompt = [
         `Сегмент: ${segmentLabel}`,
         `Мессенджер: ${channelLabel}`,
         `CRM-система: ${crmLabel}`,
         `Сколько дней молчит клиент: ${silenceBucket}`,
         `Главный козырь / оффер компании: ${companyAdvantage}`,
+        businessBlock,
         learnedBlock,
+        memoryBlock,
         '',
         'ПЕРЕПИСКА:',
         '---',
@@ -401,6 +477,8 @@ async function startServer() {
 
       const result: AnalysisResult = {
         diagnosis: parsed.diagnosis,
+        clientProfile: parsed.clientProfile,
+        channelSwitchPlan: parsed.channelSwitchPlan,
         scenarios: [
           {
             id: 'expert_value',
@@ -457,7 +535,11 @@ async function startServer() {
           parts: [
             { inlineData: { mimeType, data: imageBase64 } },
             {
-              text: 'Расшифруй переписку с этого скриншота мессенджера (Wazzup в amoCRM/Битрикс24, Telegram или MAX). Определи по положению пузырей (справа — Менеджер, слева — Клиент) кто пишет, и верни чистый текст в формате:\nКлиент: ...\nМенеджер: ...\nБез лишних комментариев, дат интерфейса или системных иконок. Если видны имена — укажи в скобках.',
+              text: [
+                'Определи тип изображения:',
+                '1) Если это скриншот переписки из мессенджера (Wazzup, amoCRM, Битрикс24, Telegram, MAX): поставь docType="chat", определи по положению пузырей кто пишет (справа — Менеджер, слева — Клиент) и верни в chatText чистый диалог в формате:\nКлиент: ...\nМенеджер: ...',
+                '2) Если это скриншот/фото коммерческого предложения, счёта, сметы или прайса конкурента (docType="competitor_kp"): вытащи в chatText готовый контекст для реанимации в формате:\nКлиент: Прислал расчёт конкурента — [позиции, цены, условия, сроки с документа].\nМенеджер: Подготовлю сравнение и безопасный разбор.\nА в competitorInsights укажи 1–2 коротких вывода: на чём в этом предложении сэкономили или какие скрытые доплаты/риски там видны.',
+              ].join('\n\n'),
             },
           ],
         },
@@ -465,19 +547,31 @@ async function startServer() {
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
-            properties: { chatText: { type: Type.STRING } },
-            required: ['chatText'],
+            properties: {
+              docType: { type: Type.STRING, enum: ['chat', 'competitor_kp'] },
+              chatText: { type: Type.STRING },
+              competitorInsights: { type: Type.STRING },
+            },
+            required: ['docType', 'chatText'],
           },
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
 
-      const parsed = parseJsonSafe<{ chatText?: string }>(response.text);
+      const parsed = parseJsonSafe<{
+        docType?: 'chat' | 'competitor_kp';
+        chatText?: string;
+        competitorInsights?: string;
+      }>(response.text);
       if (!parsed.chatText || parsed.chatText.trim().length < 5) {
-        throw new Error('Не удалось распознать текст переписки на изображении.');
+        throw new Error('Не удалось распознать переписку или КП на изображении.');
       }
 
-      res.json({ chatText: parsed.chatText.trim() });
+      res.json({
+        docType: parsed.docType ?? 'chat',
+        chatText: parsed.chatText.trim(),
+        competitorInsights: parsed.competitorInsights?.trim() || undefined,
+      });
     } catch (err) {
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });
@@ -571,6 +665,7 @@ async function startServer() {
           : 'Не указан';
 
       const learnedBlock = formatLearnedContextBlock(body.learnedContext);
+      const businessBlock = formatBusinessProfileBlock(body.businessProfile);
       const ai = getGeminiClient();
       const response = await generateWithResilience({
         ai,
@@ -578,6 +673,7 @@ async function startServer() {
           `Сегмент: ${segmentLabel}`,
           `Мессенджер: ${channelLabel}`,
           `Козырь компании: ${advantage}`,
+          businessBlock,
           learnedBlock,
           `Ситуация: ${objectionLabels[objection] ?? objectionLabels.expensive}`,
           `Контекст исходной переписки:\n${chatText.slice(0, 3500)}`,
@@ -635,6 +731,7 @@ async function startServer() {
           : 'Не указан';
 
       const learnedBlock = formatLearnedContextBlock(body.learnedContext);
+      const businessBlock = formatBusinessProfileBlock(body.businessProfile);
       const ai = getGeminiClient();
       const response = await generateWithResilience({
         ai,
@@ -642,6 +739,7 @@ async function startServer() {
           `Сегмент: ${segmentLabel}`,
           `Канал: ${channelLabel}`,
           `Контекст диалога: ${contextText}`,
+          businessBlock,
           learnedBlock,
           `ЧЕРНОВИК МЕНЕДЖЕРА ПЕРЕД ОТПРАВКОЙ:\n"${draftText}"`,
         ]
@@ -811,10 +909,12 @@ async function startServer() {
       history.filter((m) => m.role === 'manager').length - initialMgrCount + 1
     );
     const learnedBlock = formatLearnedContextBlock(body.learnedContext);
+    const businessBlock = formatBusinessProfileBlock(body.businessProfile);
 
     const contents = [
       `Сценарий и скрытый бэкграунд клиента (раскрывай цифры постепенно на СПИН-вопросы): ${scenarioDesc}`,
       `Сегмент: ${segmentLabel} | Канал: ${channelLabel} | CRM: ${crmLabel}`,
+      businessBlock,
       learnedBlock,
       `Текущая оценка РОПа: ${currentScore} / 100 | Текущий раунд ответа стажёра: ${currentUserRound}`,
       `История чата:\n${dialogueTranscript}`,
@@ -1343,17 +1443,19 @@ async function startServer() {
 
       const ai = getGeminiClient();
       const learnedBlock = formatLearnedContextBlock(body.learnedContext);
+      const businessBlock = formatBusinessProfileBlock(body.businessProfile);
       const prompt = [
         `Сегмент: ${body.segment === 'b2b' ? 'B2B (чек от 100к)' : 'B2C'}. Канал: ${getChannelLabel(body.channel)}.`,
         `Сумма сделки: ${dealAmount.toLocaleString('ru-RU')} ₽. Маржа компании: ${marginPercent}% (${baseProfitRub.toLocaleString('ru-RU')} ₽ чистой прибыли).`,
         `Запрошенная клиентом скидка: ${requestedDiscountPercent}% (${discountLossRub.toLocaleString('ru-RU')} ₽ — это ${profitBurnPercent}% чистой прибыли сделки!).`,
         body.companyAdvantage ? `Козырь компании: ${body.companyAdvantage}` : '',
+        businessBlock,
         learnedBlock,
         `Фраза / ситуация клиента: """${clientObjection}"""`,
         '',
         'Сформулируй 1 короткий совет РОПа (ropSummary) и ровно 3 ответа клиенту в мессенджер (1–2 предложения, БЕЗ скидок деньгами и БЕЗ стоп-слова "актуально"):',
-        '1) id="risks": Разбор скрытых рисков дешёвой цены (на чём обычно экономят конкуренты и чем это аукнется).',
-        '2) id="value_swap": Неденежный обмен (цена прежняя, но даём поэтапную оплату, фиксацию цены или допсервис/гарантию).',
+        '1) id="risks": Разбор скрытых рисков дешёвой цены (на чём обычно экономят конкуренты и чем это аукнется — используй аргументы из Паспорта бизнеса, если заданы).',
+        '2) id="value_swap": Неденежный обмен (цена прежняя, но даём бартерный бонус из Паспорта бизнеса, поэтапную оплату или сервис/гарантию).',
         `3) id="scope_trim": Урезание комплектации ровно под бюджет клиента (${Math.max(1000, dealAmount - discountLossRub).toLocaleString('ru-RU')} ₽) с сохранением маржи.`,
       ]
         .filter(Boolean)
@@ -1435,10 +1537,12 @@ async function startServer() {
 
       const ai = getGeminiClient();
       const learnedBlock = formatLearnedContextBlock(body.learnedContext);
+      const businessBlock = formatBusinessProfileBlock(body.businessProfile);
       const primaryChannel = body.primaryChannel ?? 'wazzup';
       const prompt = [
         `Сегмент: ${body.segment === 'b2b' ? 'B2B (чек от 100к)' : 'B2C'}. Основной канал: ${getChannelLabel(primaryChannel)}.`,
         body.companyAdvantage ? `Козырь компании: ${body.companyAdvantage}` : '',
+        businessBlock,
         learnedBlock,
         `Контекст диалога / заявки: """${chatOrContext.slice(0, 6000)}"""`,
         '',
@@ -1488,6 +1592,95 @@ async function startServer() {
       });
 
       const parsed = parseJsonSafe<CascadeResponse>(response.text);
+      res.json(parsed);
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // 11б. Аудит смены отдела продаж (рейтинг менеджеров и утечка выручки)
+  app.post('/api/shift-audit', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as Partial<ShiftAuditRequest>;
+      const rawTranscripts =
+        typeof body.rawTranscripts === 'string' ? body.rawTranscripts.trim() : '';
+      if (rawTranscripts.length < 30) {
+        res.status(400).json({
+          error: 'Вставьте минимум 1–2 диалога менеджеров за смену (от 30 символов).',
+        });
+        return;
+      }
+
+      const avgCheck = Math.max(5000, Number(body.averageCheck) || 50000);
+      const businessBlock = formatBusinessProfileBlock(body.businessProfile);
+      const ai = getGeminiClient();
+
+      const response = await generateWithResilience({
+        ai,
+        timeoutMs: 18000,
+        contents: [
+          `Сегмент: ${body.segment === 'b2b' ? 'B2B (чек от 100к)' : 'B2C'}. Средний чек сделки: ${avgCheck.toLocaleString('ru-RU')} ₽.`,
+          businessBlock,
+          'ВЫГРУЗКА ДИАЛОГОВ ЗА СМЕНУ:',
+          rawTranscripts.slice(0, 18000),
+          '',
+          'Проведи жёсткий, конкретный аудит для собственника и партнёра:',
+          '- Сгруппируй диалоги по менеджерам (если имена не указаны, назови «Менеджер 1», «Менеджер 2» и т.д.).',
+          '- Для каждого оцени качество (0–100), посчитай расчётную утечку в рублях исходя из среднего чека и вероятности слива, назови 1 главную ошибку и 1 чёткое действие на завтра.',
+          '- Посчитай общий балл смены (shiftScore), totalDialogues, totalLeakRub, topMistake и короткое резюме собственнику (ownerSummary, 2–3 фразы).',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        config: {
+          systemInstruction:
+            'Ты — независимый аудитор отделов продаж 2027 года. Пиши конкретно, в цифрах и фактах, без воды и без канцеляризмов.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              shiftScore: { type: Type.INTEGER },
+              totalDialogues: { type: Type.INTEGER },
+              totalLeakRub: { type: Type.INTEGER },
+              topMistake: { type: Type.STRING },
+              ownerSummary: { type: Type.STRING },
+              managers: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    managerName: { type: Type.STRING },
+                    dialoguesCount: { type: Type.INTEGER },
+                    score: { type: Type.INTEGER },
+                    leakRub: { type: Type.INTEGER },
+                    mainMistake: { type: Type.STRING },
+                    nextShiftAction: { type: Type.STRING },
+                  },
+                  required: [
+                    'managerName',
+                    'dialoguesCount',
+                    'score',
+                    'leakRub',
+                    'mainMistake',
+                    'nextShiftAction',
+                  ],
+                },
+              },
+            },
+            required: [
+              'shiftScore',
+              'totalDialogues',
+              'totalLeakRub',
+              'topMistake',
+              'ownerSummary',
+              'managers',
+            ],
+          },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const parsed = parseJsonSafe<ShiftAuditResult>(response.text);
       res.json(parsed);
     } catch (err) {
       const mapped = mapGeminiError(err);

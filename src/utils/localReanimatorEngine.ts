@@ -4,9 +4,12 @@ import type {
   AnalysisResult,
   AnalyzeRequest,
   BatchReanimateRequest,
+  BusinessProfile,
   CascadeRequest,
   CascadeResponse,
   ChanceLevel,
+  ChannelSwitchPlan,
+  ClientProfile,
   CrmSystem,
   DraftCheckRequest,
   DraftCheckResult,
@@ -14,10 +17,13 @@ import type {
   LearnedMaterialItem,
   LearnMaterialRequest,
   LearnMaterialResponse,
+  ManagerAuditRow,
   MarginDefendRequest,
   MarginDefendResponse,
   MessengerChannel,
   ObjectionReplyRequest,
+  ShiftAuditRequest,
+  ShiftAuditResult,
   ShortenRequest,
   ShortenResponse,
   SimulatorMessage,
@@ -177,7 +183,16 @@ export function runLocalAnalyze(req: AnalyzeRequest): AnalysisResult {
   const rawLearnedPhrase = req.learnedContext?.winningPhrases?.[0]?.trim() ?? '';
   const learnedPhrase = stripLabelPrefix(rawLearnedPhrase).replace(/[.!?]+$/, '');
   const learnedFact = stripLabelPrefix(req.learnedContext?.keyFacts?.[0]?.trim() ?? '').replace(/[.!?]+$/, '');
-  const effectiveAdvantage = stripLabelPrefix(advantage || learnedPhrase).replace(/[.!?]+$/, '');
+  const bp = req.businessProfile;
+  const bpCase = bp?.casesWithNumbers?.trim() ? truncateAtWord(bp.casesWithNumbers.trim(), 95) : '';
+  const bpAdvantage = bp?.competitorAdvantages?.trim()
+    ? truncateAtWord(bp.competitorAdvantages.trim(), 95)
+    : '';
+  const bpBarter = bp?.barterBonuses?.trim() ? truncateAtWord(bp.barterBonuses.trim(), 90) : '';
+
+  const effectiveAdvantage = stripLabelPrefix(
+    advantage || bpCase || bpAdvantage || learnedPhrase
+  ).replace(/[.!?]+$/, '');
   const isAgencyOrCrmDomain = /(crm|амо|битрикс|маркетинг|трафик|реклам|лид|агентств|saas)/i.test(text);
 
   const s1 = effectiveAdvantage
@@ -208,15 +223,16 @@ export function runLocalAnalyze(req: AnalyzeRequest): AnalysisResult {
     .replace(/[.!?·]+$/, '')
     .trim();
   const factHint = cleanLearnedFact ? ` (опора на ваши условия: ${cleanLearnedFact})` : '';
+  const barterSnippet = bpBarter ? ` Без скидок, но можем включить: ${bpBarter.charAt(0).toLowerCase()}${bpBarter.slice(1)}.` : '';
   const s2 =
     req.segment === 'b2b'
       ? withName(
           name,
-          `понимаю, что в операционке не до длинных переговоров. Если полный объём пока под вопросом, можем вынести старт в небольшой первый шаг${factHint} — прислать расчёт в 3 строчках?`
+          `понимаю, что в операционке не до длинных переговоров. Если полный объём пока под вопросом, можем вынести старт в небольшой первый шаг${factHint}.${barterSnippet} Прислать расчёт в 3 строчках?`
         )
       : withName(
           name,
-          `не хочется отвлекать лишними сообщениями. Если удобнее, подберу 2 спокойных варианта по бюджету и срокам без обязательств — сориентировать по датам на этой неделе или ближе к следующей?`
+          `не хочется отвлекать лишними сообщениями. Если удобнее, подберу 2 спокойных варианта по бюджету и срокам без обязательств.${barterSnippet} Сориентировать по датам на этой неделе или ближе к следующей?`
         );
 
   const s3 =
@@ -244,8 +260,52 @@ export function runLocalAnalyze(req: AnalyzeRequest): AnalysisResult {
           ? `Фиксировать в конце сообщения лёгкий выбор «А или Б» и чаще опираться на проверенный ход команды: «${learnedPhrase.slice(0, 65)}».`
           : `Фиксировать в конце сообщения лёгкий вопрос на 5 секунд («А или Б»), чтобы клиент не уходил в «подумаю».`;
 
+  const isPurchaser = /(снабж|закуп|тендер|передам\s+директору|бухгалтер|коммерческ)/i.test(lower);
+  const isOwner = /(собственник|директор|цех|мой\s+бизнес|свой\s+склад|мои\s+менедж)/i.test(lower);
+  const clientProfile: ClientProfile = {
+    lprRole:
+      req.segment === 'b2c'
+        ? 'Частный покупатель (сам принимает решение)'
+        : isPurchaser
+          ? 'Снабженец / представитель — отбирает по цене'
+          : isOwner
+            ? 'Собственник / ЛПР — считает риски и сроки'
+            : 'Руководитель / ЛПР (окончательное слово за ним)',
+    psychotype: hasCompetitor
+      ? 'Скептик-прагматик (ищет скрытые доплаты и цифры)'
+      : hasThink
+        ? 'Осторожный (боится ошибиться и переплатить)'
+        : hasPrice
+          ? 'Аналитик (сравнивает ценность и бюджет)'
+          : 'Занятой практик (не читает длинные тексты)',
+    decisionTrigger: hasCompetitor
+      ? 'Построчная проверка чужого расчёта + прозрачная гарантия'
+      : 'Короткий первый шаг без риска и жёстких обязательств',
+  };
+
+  const altChannel =
+    req.channel === 'telegram'
+      ? 'MAX или звонок на 30 сек'
+      : req.channel === 'max'
+        ? 'Telegram или звонок на 30 сек'
+        : 'Telegram / MAX + короткое голосовое';
+  const bestTimeWindow =
+    req.segment === 'b2b'
+      ? 'Вт / Чт, 10:15–11:45 или 15:30–17:00'
+      : 'Будни 12:30–14:00 или 18:15–19:45';
+  const channelSwitchPlan: ChannelSwitchPlan = {
+    bestTimeWindow,
+    altChannel,
+    fallbackMessage: withName(
+      name,
+      `коллега, чтобы не теряться в рабочем потоке, перекинул вам 2 цифры по расчёту сюда — глянете за минуту или пока ставим на паузу?`
+    ),
+  };
+
   return {
     diagnosis: { verdict, chanceLevel, chanceNote },
+    clientProfile,
+    channelSwitchPlan,
     scenarios: [
       {
         id: 'expert_value',
@@ -1556,4 +1616,99 @@ export function runLocalCascade(req: CascadeRequest): CascadeResponse {
     ],
   };
 }
+
+export function runLocalShiftAudit(req: ShiftAuditRequest): ShiftAuditResult {
+  const raw = req.rawTranscripts.trim();
+  const check = Math.max(5000, Number(req.averageCheck) || 50000);
+  const blocks = raw
+    .split(/\n\s*={3,}\s*\n|\n-{3,}\n|\n(?=(?:Менеджер|Сотрудник)\s+[А-ЯЁA-Z])/i)
+    .map((b) => b.trim())
+    .filter((b) => b.length >= 15);
+
+  const chunks = blocks.length > 0 ? blocks : [raw];
+  const byManager = new Map<
+    string,
+    { count: number; scoreSum: number; stopCount: number; barePriceCount: number; discountCount: number; noQuestionCount: number }
+  >();
+
+  chunks.forEach((block, idx) => {
+    const mgrMatch = block.match(/^(?:Менеджер|Сотрудник)\s*[:\-]?\s*([А-ЯЁA-Z][а-яёa-z]{1,20})/m);
+    const managerName = mgrMatch?.[1] ?? `Менеджер ${(idx % 3) + 1}`;
+    const lower = block.toLowerCase();
+    const stops = detectStopPhrases(block).length;
+    const hasBarePrice = /\d+\s*(?:000|к\b|₽|руб)/i.test(block) && !/(входит|гарант|окупа|этап|пилот|расч[её]т)/i.test(lower);
+    const gaveDiscount = /(скидк|уступим|подвинемся)/i.test(lower);
+    const hasQuestion = block.includes('?');
+
+    let score = 82;
+    if (stops > 0) score -= 22 * Math.min(2, stops);
+    if (hasBarePrice) score -= 18;
+    if (gaveDiscount) score -= 14;
+    if (!hasQuestion) score -= 12;
+    score = Math.max(25, Math.min(96, score));
+
+    const prev = byManager.get(managerName) ?? {
+      count: 0,
+      scoreSum: 0,
+      stopCount: 0,
+      barePriceCount: 0,
+      discountCount: 0,
+      noQuestionCount: 0,
+    };
+    prev.count += 1;
+    prev.scoreSum += score;
+    if (stops > 0) prev.stopCount += 1;
+    if (hasBarePrice) prev.barePriceCount += 1;
+    if (gaveDiscount) prev.discountCount += 1;
+    if (!hasQuestion) prev.noQuestionCount += 1;
+    byManager.set(managerName, prev);
+  });
+
+  const managers: ManagerAuditRow[] = Array.from(byManager.entries()).map(([managerName, st]) => {
+    const avgScore = Math.round(st.scoreSum / Math.max(1, st.count));
+    const mistakeFactor = st.stopCount + st.barePriceCount + st.discountCount;
+    const leakRub = Math.round(Math.max(mistakeFactor, st.count * (avgScore < 65 ? 1 : 0.35)) * check * 0.45);
+
+    let mainMistake = 'Диалоги ведутся ровно, но не хватает выбора «А или Б» в конце.';
+    let nextShiftAction = 'Завершать каждое сообщение вопросом на 5 секунд.';
+
+    if (st.stopCount >= st.barePriceCount && st.stopCount > 0) {
+      mainMistake = 'Использует шаблонные пинги («актуально», «подумали») — клиенты уходят в игнор.';
+      nextShiftAction = 'Запретить стоп-слова и проверять черновики в «Анти-слив».';
+    } else if (st.barePriceCount > 0) {
+      mainMistake = 'Бросает цену в лоб без показа ценности и вилки вариантов.';
+      nextShiftAction = 'Перед ценой показывать 2 строки пользы и давать 2 комплектации.';
+    } else if (st.discountCount > 0) {
+      mainMistake = 'Сдаёт скидку вместо неденежного обмена или сужения объёма.';
+      nextShiftAction = 'Отработать 3 раунда в «Защитнике маржи» перед сменой.';
+    }
+
+    return {
+      managerName,
+      dialoguesCount: st.count,
+      score: avgScore,
+      leakRub,
+      mainMistake,
+      nextShiftAction,
+    };
+  });
+
+  managers.sort((a, b) => a.score - b.score);
+  const totalDialogues = chunks.length;
+  const totalLeakRub = managers.reduce((s, m) => s + m.leakRub, 0);
+  const shiftScore = Math.round(
+    managers.reduce((s, m) => s + m.score * m.dialoguesCount, 0) / Math.max(1, totalDialogues)
+  );
+  const worst = managers[0];
+
+  return {
+    shiftScore,
+    totalDialogues,
+    totalLeakRub,
+    topMistake: worst?.mainMistake ?? 'Потеря инициативы на этапе цены.',
+    ownerSummary: `Проверено диалогов: ${totalDialogues}. Расчётные потери за смену — ${totalLeakRub.toLocaleString('ru-RU')} ₽. Главная точка роста: подтянуть ${worst?.managerName ?? 'команду'} в «Тренажёре» и убрать цену в лоб без ценности.`,
+    managers,
+  };
+}
+
 

@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Copy,
   Layers,
   Loader2,
@@ -16,10 +17,12 @@ import {
   ShieldAlert,
   Swords,
   TrendingUp,
+  UserCheck,
 } from 'lucide-react';
 import { postApi } from '../utils/api';
 import type {
   AnalysisResult,
+  BusinessProfile,
   CascadeRequest,
   CascadeResponse,
   ChanceLevel,
@@ -45,6 +48,8 @@ interface AnalysisOutputPanelProps {
   channel: MessengerChannel;
   companyAdvantage: string;
   learnedContext?: LearnedKnowledgeSummary;
+  businessProfile?: BusinessProfile;
+  conversionLeader?: { scenarioId: ScenarioId; ratePct: number; rescuedCount: number } | null;
   onToggleRescued: () => void;
   onSelectWinningScenario: (winner: ScenarioId | 'custom') => void;
   onRetry: () => void;
@@ -92,6 +97,8 @@ export function AnalysisOutputPanel({
   channel,
   companyAdvantage,
   learnedContext,
+  businessProfile,
+  conversionLeader,
   onToggleRescued,
   onSelectWinningScenario,
   onRetry,
@@ -137,6 +144,7 @@ export function AnalysisOutputPanel({
         primaryChannel: channel,
         companyAdvantage: companyAdvantage.trim() || undefined,
         learnedContext,
+        businessProfile,
       } satisfies CascadeRequest);
       setCascadeResult(data);
     } catch (err) {
@@ -189,6 +197,7 @@ export function AnalysisOutputPanel({
         objection,
         companyAdvantage: companyAdvantage.trim() || undefined,
         learnedContext,
+        businessProfile,
       } satisfies ObjectionReplyRequest);
       if (!data.reply) {
         throw new Error('Не удалось подобрать ответ на возражение.');
@@ -383,6 +392,32 @@ export function AnalysisOutputPanel({
           {result.diagnosis.verdict}
         </p>
 
+        {result.clientProfile ? (
+          <div className="pt-2.5 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+            <div className="bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
+              <div className="text-[11px] font-semibold text-slate-400 inline-flex items-center gap-1">
+                <UserCheck className="w-3 h-3 text-blue-700" />
+                Роль ЛПР
+              </div>
+              <div className="font-semibold text-slate-900 mt-0.5">
+                {result.clientProfile.lprRole}
+              </div>
+            </div>
+            <div className="bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
+              <div className="text-[11px] font-semibold text-slate-400">Психотип</div>
+              <div className="font-semibold text-slate-900 mt-0.5">
+                {result.clientProfile.psychotype}
+              </div>
+            </div>
+            <div className="bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
+              <div className="text-[11px] font-semibold text-slate-400">Что сдвинет</div>
+              <div className="font-semibold text-slate-900 mt-0.5">
+                {result.clientProfile.decisionTrigger}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         {isRescued ? (
           <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-600">
@@ -412,18 +447,26 @@ export function AnalysisOutputPanel({
       <div className="space-y-3">
         {result.scenarios.map((scenario) => {
           const isCopied = copiedId === scenario.id;
+          const isLeader = conversionLeader && conversionLeader.scenarioId === scenario.id;
           return (
             <div
               key={scenario.id}
-              className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-3"
+              className={`bg-white border rounded-xl p-5 shadow-2xs space-y-3 ${
+                isLeader ? 'border-emerald-300 ring-1 ring-emerald-500/20' : 'border-slate-200'
+              }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-baseline gap-2">
+                <div className="flex flex-wrap items-baseline gap-2">
                   <span className="text-xs font-mono text-slate-400 tabular-nums">
                     0{scenario.variantNumber}
                   </span>
                   <h3 className="text-sm font-bold text-slate-900">{scenario.title}</h3>
                   <span className="text-xs text-slate-400">· {scenario.subtitle}</span>
+                  {isLeader ? (
+                    <span className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                      · Топ-конверсия ({conversionLeader.ratePct}% из спасённых)
+                    </span>
+                  ) : null}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -522,6 +565,47 @@ export function AnalysisOutputPanel({
               </button>
             </div>
           ) : null}
+        </div>
+      ) : null}
+
+      {/* 3б. Умное окно отправки и переключение канала */}
+      {result.channelSwitchPlan ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:px-5 shadow-2xs space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="inline-flex items-center gap-1.5 font-bold text-slate-900">
+              <Clock className="w-3.5 h-3.5 text-blue-700" />
+              Окно отправки и резервный канал (если молчит 48ч)
+            </div>
+            <span className="text-slate-600 font-medium">
+              {result.channelSwitchPlan.bestTimeWindow} · → {result.channelSwitchPlan.altChannel}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100">
+            <p className="text-xs sm:text-sm text-slate-800 flex-1 min-w-[220px] leading-relaxed">
+              {result.channelSwitchPlan.fallbackMessage}
+            </p>
+            <button
+              type="button"
+              onClick={() => handleCopy('channel_switch', result.channelSwitchPlan!.fallbackMessage)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                copiedId === 'channel_switch'
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-900 text-white hover:bg-slate-800'
+              }`}
+            >
+              {copiedId === 'channel_switch' ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  Скопировано!
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  В другой канал
+                </>
+              )}
+            </button>
+          </div>
         </div>
       ) : null}
 

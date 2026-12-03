@@ -13,6 +13,7 @@ import {
 import { DEMO_BAD_DRAFTS, STOP_PHRASES } from '../data/presets';
 import { postApi } from '../utils/api';
 import type {
+  BusinessProfile,
   CascadeRequest,
   CascadeResponse,
   DraftCheckRequest,
@@ -35,6 +36,7 @@ interface AntiSlipViewProps {
   onChannelChange: (channel: MessengerChannel) => void;
   companyAdvantage?: string;
   learnedContext?: LearnedKnowledgeSummary;
+  businessProfile?: BusinessProfile;
   initialMode?: AntiSlipMode;
   initialMarginObjection?: string;
   initialDealAmount?: number;
@@ -48,6 +50,7 @@ export function AntiSlipView({
   onChannelChange,
   companyAdvantage,
   learnedContext,
+  businessProfile,
   initialMode,
   initialMarginObjection,
   initialDealAmount,
@@ -122,6 +125,7 @@ export function AntiSlipView({
         channel,
         contextText: contextText.trim() || undefined,
         learnedContext,
+        businessProfile,
       } satisfies DraftCheckRequest);
       if (!data.riskLevel) {
         throw new Error('Не удалось проверить черновик.');
@@ -169,6 +173,7 @@ export function AntiSlipView({
         channel,
         companyAdvantage: companyAdvantage?.trim() || undefined,
         learnedContext,
+        businessProfile,
       } satisfies MarginDefendRequest);
       setMarginResult(data);
     } catch (err) {
@@ -217,6 +222,7 @@ export function AntiSlipView({
         primaryChannel: channel,
         companyAdvantage: companyAdvantage?.trim() || undefined,
         learnedContext,
+        businessProfile,
       } satisfies CascadeRequest);
       setCascadeResult(data);
     } catch (err) {

@@ -7,18 +7,22 @@ import { useEffect, useMemo, useState } from 'react';
 import { AnalysisOutputPanel } from './components/AnalysisOutputPanel';
 import { AntiSlipView } from './components/AntiSlipView';
 import { BatchCrmView } from './components/BatchCrmView';
+import { BusinessProfileModal } from './components/BusinessProfileModal';
 import { ChatInputPanel } from './components/ChatInputPanel';
 import { HistoryView } from './components/HistoryView';
 import { IntegrationGuideView } from './components/IntegrationGuideView';
 import { RevenueAnchorBar } from './components/RevenueAnchorBar';
 import { SimulatorView } from './components/SimulatorView';
 import { TopBar, type AppView } from './components/TopBar';
+import { EMPTY_BUSINESS_PROFILE, extractLikelyClientKey } from './data/businessPresets';
 import { DEMO_CHATS } from './data/presets';
 import { isStaticHostingWithoutBackend, postApi } from './utils/api';
 import { runLocalLearnMaterial } from './utils/localReanimatorEngine';
 import type {
   AnalysisResult,
   AnalyzeRequest,
+  BusinessProfile,
+  ClientMemoryEntry,
   CrmSystem,
   LearnedKnowledgeSummary,
   LearnedMaterialItem,
@@ -36,6 +40,29 @@ const CHECK_STORAGE_KEY = 'reanimator_avg_check_v1';
 const ADVANTAGE_STORAGE_KEY = 'reanimator_company_advantage_v1';
 const LEARNED_KB_STORAGE_KEY = 'reanimator_learned_kb_v1';
 const SAVED_MARGIN_STORAGE_KEY = 'reanimator_saved_margin_v1';
+const BUSINESS_PROFILE_STORAGE_KEY = 'reanimator_business_profile_v1';
+const CLIENT_MEMORY_STORAGE_KEY = 'reanimator_client_memory_v1';
+
+function loadSavedBusinessProfile(): BusinessProfile {
+  try {
+    const raw = localStorage.getItem(BUSINESS_PROFILE_STORAGE_KEY);
+    if (!raw) return EMPTY_BUSINESS_PROFILE;
+    return { ...EMPTY_BUSINESS_PROFILE, ...(JSON.parse(raw) as Partial<BusinessProfile>) };
+  } catch {
+    return EMPTY_BUSINESS_PROFILE;
+  }
+}
+
+function loadSavedClientMemory(): Record<string, ClientMemoryEntry> {
+  try {
+    const raw = localStorage.getItem(CLIENT_MEMORY_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, ClientMemoryEntry>) : {};
+  } catch {
+    return {};
+  }
+}
 
 function loadSavedMarginRub(): number {
   try {
@@ -116,6 +143,10 @@ export default function App() {
   const [history, setHistory] = useState<SavedAnalysisRecord[]>(loadSavedHistory);
   const [learnedItems, setLearnedItems] = useState<LearnedMaterialItem[]>(loadSavedLearnedItems);
   const [savedMarginRub, setSavedMarginRub] = useState<number>(loadSavedMarginRub);
+  const [businessProfile, setBusinessProfile] = useState<BusinessProfile>(loadSavedBusinessProfile);
+  const [isBusinessModalOpen, setIsBusinessModalOpen] = useState(false);
+  const [clientMemory, setClientMemory] =
+    useState<Record<string, ClientMemoryEntry>>(loadSavedClientMemory);
   const [antiSlipBridge, setAntiSlipBridge] = useState<{
     mode: 'draft' | 'margin' | 'cascade';
     objection?: string;
@@ -146,6 +177,64 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [savedMarginRub]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(BUSINESS_PROFILE_STORAGE_KEY, JSON.stringify(businessProfile));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [businessProfile]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CLIENT_MEMORY_STORAGE_KEY, JSON.stringify(clientMemory));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [clientMemory]);
+
+  const matchedClientMemory = useMemo<ClientMemoryEntry | null>(() => {
+    if (chatText.trim().length < 8) return null;
+    const extracted = extractLikelyClientKey(chatText);
+    if (!extracted) return null;
+    return clientMemory[extracted.key] ?? null;
+  }, [chatText, clientMemory]);
+
+  const conversionLeader = useMemo<{
+    scenarioId: ScenarioId;
+    ratePct: number;
+    rescuedCount: number;
+  } | null>(() => {
+    const tracked = history.filter(
+      (r) =>
+        r.rescued &&
+        (r.winningScenario === 'expert_value' ||
+          r.winningScenario === 'tension_release' ||
+          r.winningScenario === 'eco_close')
+    );
+    if (tracked.length === 0) return null;
+    const counts: Record<ScenarioId, number> = {
+      expert_value: 0,
+      tension_release: 0,
+      eco_close: 0,
+    };
+    for (const r of tracked) {
+      if (r.winningScenario && r.winningScenario !== 'custom') {
+        counts[r.winningScenario] += 1;
+      }
+    }
+    const sorted = (Object.entries(counts) as Array<[ScenarioId, number]>).sort(
+      (a, b) => b[1] - a[1]
+    );
+    const [topId, topCount] = sorted[0];
+    if (!topCount) return null;
+    return {
+      scenarioId: topId,
+      ratePct: Math.round((topCount / tracked.length) * 100),
+      rescuedCount: topCount,
+    };
+  }, [history]);
 
   const learnedContext = useMemo<LearnedKnowledgeSummary>(() => {
     const unique = (arr: string[]) =>
@@ -243,6 +332,12 @@ export default function App() {
 
     try {
       const trimmedChat = nextChatText.trim();
+      const extractedClient = extractLikelyClientKey(trimmedChat);
+      const existingMem = extractedClient ? clientMemory[extractedClient.key] : undefined;
+      const clientMemorySummary = existingMem
+        ? `Клиент ${existingMem.clientName} (${existingMem.touchesCount} пред. разбор(а)): прошлый вердикт — «${existingMem.lastVerdict}».`
+        : undefined;
+
       const payload: AnalyzeRequest = {
         chatText: trimmedChat,
         segment: nextSegment,
@@ -251,6 +346,8 @@ export default function App() {
         crm: nextCrm,
         companyAdvantage: companyAdvantage.trim() || undefined,
         learnedContext,
+        businessProfile,
+        clientMemorySummary,
       };
 
       const data = await postApi<AnalysisResult>('/api/analyze', payload);
@@ -275,6 +372,7 @@ export default function App() {
         silenceBucket: nextSilenceBucket,
         chatPreview: firstLine.slice(0, 120),
         chatText: trimmedChat,
+        clientName: extractedClient?.displayName,
         rescued: false,
         winningScenario: null,
         result: data,
@@ -282,6 +380,27 @@ export default function App() {
 
       setCurrentRecordId(newId);
       setHistory((prev) => [record, ...prev].slice(0, 50));
+
+      if (extractedClient) {
+        setClientMemory((prev) => {
+          const prior = prev[extractedClient.key];
+          const nextNotes = Array.from(
+            new Set([data.diagnosis.verdict, ...(prior?.notes ?? [])])
+          ).slice(0, 4);
+          return {
+            ...prev,
+            [extractedClient.key]: {
+              clientKey: extractedClient.key,
+              clientName: extractedClient.displayName,
+              touchesCount: (prior?.touchesCount ?? 0) + 1,
+              lastVerdict: data.diagnosis.verdict,
+              lastChannel: nextChannel,
+              lastUpdatedAt: new Date().toISOString(),
+              notes: nextNotes,
+            },
+          };
+        });
+      }
 
       // Автообучение на загруженной переписке или скрипте (кроме неизменённого демо-примера)
       const isRawDemo =
@@ -538,6 +657,9 @@ export default function App() {
                 onChatTextChange={setChatText}
                 companyAdvantage={companyAdvantage}
                 onCompanyAdvantageChange={handleCompanyAdvantageChange}
+                businessProfile={businessProfile}
+                onOpenBusinessProfile={() => setIsBusinessModalOpen(true)}
+                matchedClientMemory={matchedClientMemory}
                 onInsertDemoChat={handleInsertDemoChat}
                 onAnalyze={handleAnalyze}
                 isLoading={isLoading}
@@ -557,6 +679,8 @@ export default function App() {
                 channel={channel}
                 companyAdvantage={companyAdvantage}
                 learnedContext={learnedContext}
+                businessProfile={businessProfile}
+                conversionLeader={conversionLeader}
                 onToggleRescued={() => {
                   if (currentRecordId) handleToggleRescued(currentRecordId);
                 }}
@@ -582,6 +706,7 @@ export default function App() {
             onChannelChange={setChannel}
             companyAdvantage={companyAdvantage}
             learnedContext={learnedContext}
+            businessProfile={businessProfile}
             initialMode={antiSlipBridge?.mode}
             initialMarginObjection={antiSlipBridge?.objection}
             initialDealAmount={antiSlipBridge?.dealAmount}
@@ -597,6 +722,7 @@ export default function App() {
             onCrmChange={setCrm}
             companyAdvantage={companyAdvantage}
             learnedContext={learnedContext}
+            businessProfile={businessProfile}
             onOpenGuide={() => handleSelectView('guide')}
           />
         ) : null}
@@ -608,6 +734,7 @@ export default function App() {
             crm={crm}
             learnedItems={learnedItems}
             learnedContext={learnedContext}
+            businessProfile={businessProfile}
             onAddLearnedItem={addOrUpdateLearnedItem}
             onRemoveLearnedItem={removeLearnedItem}
             onClearLearnedItems={() => setLearnedItems([])}
@@ -618,6 +745,9 @@ export default function App() {
         {activeView === 'history' ? (
           <HistoryView
             records={history}
+            averageCheck={averageCheck}
+            segment={segment}
+            businessProfile={businessProfile}
             onLoadRecord={handleLoadRecord}
             onToggleRescued={handleToggleRescued}
             onSelectWinningScenario={handleSelectWinningScenario}
@@ -633,6 +763,14 @@ export default function App() {
           />
         ) : null}
       </main>
+
+      <BusinessProfileModal
+        key={isBusinessModalOpen ? 'open' : 'closed'}
+        isOpen={isBusinessModalOpen}
+        profile={businessProfile}
+        onSave={setBusinessProfile}
+        onClose={() => setIsBusinessModalOpen(false)}
+      />
     </div>
   );
 }
