@@ -9,6 +9,7 @@ import { AntiSlipView } from './components/AntiSlipView';
 import { BatchCrmView } from './components/BatchCrmView';
 import { BusinessProfileModal } from './components/BusinessProfileModal';
 import { ChatInputPanel } from './components/ChatInputPanel';
+import { GoalNavigatorBar, type QuickGoalId } from './components/GoalNavigatorBar';
 import { HistoryView } from './components/HistoryView';
 import { IntegrationGuideView } from './components/IntegrationGuideView';
 import { RevenueAnchorBar } from './components/RevenueAnchorBar';
@@ -190,6 +191,7 @@ export default function App() {
   } | null>(null);
   const [simulatorFocusId, setSimulatorFocusId] = useState<string | null>(null);
   const [guideInitialSection, setGuideInitialSection] = useState<'tabs' | 'setup'>('tabs');
+  const [historyInitialSubTab, setHistoryInitialSubTab] = useState<'history' | 'audit'>('history');
   const [sharedBannerName, setSharedBannerName] = useState<string | null>(() => {
     const shared = decodeSharedPartnerHash();
     if (!shared) return null;
@@ -355,8 +357,77 @@ export default function App() {
     if (view !== 'antislip') setAntiSlipBridge(null);
     if (view !== 'simulator') setSimulatorFocusId(null);
     if (view === 'guide') setGuideInitialSection('tabs');
+    if (view === 'history') setHistoryInitialSubTab('history');
     setActiveView(view);
   };
+
+  const handleGoalSelect = (goalId: QuickGoalId) => {
+    switch (goalId) {
+      case 'reanimate_chat':
+        setActiveView('workspace');
+        window.requestAnimationFrame(() => {
+          document.getElementById('chat-transcript-textarea')?.focus();
+        });
+        break;
+      case 'client_recon':
+        setActiveView('workspace');
+        window.requestAnimationFrame(() => {
+          const el = document.getElementById('client-recon-input');
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el?.focus();
+        });
+        break;
+      case 'batch_crm':
+        setActiveView('crm');
+        break;
+      case 'check_draft':
+        setAntiSlipBridge({ mode: 'draft' });
+        setActiveView('antislip');
+        break;
+      case 'defend_margin':
+        setAntiSlipBridge({ mode: 'margin' });
+        setActiveView('antislip');
+        break;
+      case 'cascade_plan':
+        setAntiSlipBridge({ mode: 'cascade' });
+        setActiveView('antislip');
+        break;
+      case 'simulator':
+        setSimulatorFocusId(null);
+        setActiveView('simulator');
+        break;
+      case 'shift_audit':
+        setHistoryInitialSubTab('audit');
+        setActiveView('history');
+        break;
+      case 'business_passport':
+        setIsBusinessModalOpen(true);
+        break;
+      case 'connect_crm':
+        setGuideInitialSection('setup');
+        setActiveView('guide');
+        break;
+    }
+  };
+
+  const currentGoalLabel = (() => {
+    switch (activeView) {
+      case 'workspace':
+        return 'Реаниматор и разведка';
+      case 'antislip':
+        if (antiSlipBridge?.mode === 'margin') return 'Анти-слив: Защитник маржи';
+        if (antiSlipBridge?.mode === 'cascade') return 'Анти-слив: Каскад 1→4→10';
+        return 'Анти-слив: Проверка черновика';
+      case 'crm':
+        return 'База CRM (пакетный разбор)';
+      case 'simulator':
+        return 'Тренажер переговоров';
+      case 'history':
+        return historyInitialSubTab === 'audit' ? 'Аудит смены РОПа' : 'История разборов';
+      case 'guide':
+        return guideInitialSection === 'setup' ? 'Подключение CRM' : 'Гид по вкладкам';
+    }
+  })();
 
   const handleInsertDemoChat = () => {
     const demo = DEMO_CHATS[segment];
@@ -742,6 +813,11 @@ export default function App() {
           </div>
         ) : null}
 
+        <GoalNavigatorBar
+          currentLabel={currentGoalLabel}
+          onSelectGoal={handleGoalSelect}
+        />
+
         <RevenueAnchorBar
           averageCheck={averageCheck}
           onAverageCheckChange={handleAverageCheckChange}
@@ -909,6 +985,7 @@ export default function App() {
             averageCheck={averageCheck}
             segment={segment}
             businessProfile={businessProfile}
+            initialSubTab={historyInitialSubTab}
             onLoadRecord={handleLoadRecord}
             onToggleRescued={handleToggleRescued}
             onSelectWinningScenario={handleSelectWinningScenario}

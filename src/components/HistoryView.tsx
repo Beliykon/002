@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   BarChart3,
@@ -29,6 +29,7 @@ interface HistoryViewProps {
   averageCheck: number;
   segment: SalesSegment;
   businessProfile?: BusinessProfile;
+  initialSubTab?: 'history' | 'audit';
   onLoadRecord: (record: SavedAnalysisRecord) => void;
   onToggleRescued: (id: string) => void;
   onSelectWinningScenario: (id: string, winner: ScenarioId | 'custom') => void;
@@ -63,13 +64,20 @@ export function HistoryView({
   averageCheck,
   segment,
   businessProfile,
+  initialSubTab,
   onLoadRecord,
   onToggleRescued,
   onSelectWinningScenario,
   onDeleteRecord,
   onGoToWorkspace,
 }: HistoryViewProps) {
-  const [subTab, setSubTab] = useState<'history' | 'audit'>('history');
+  const [subTab, setSubTab] = useState<'history' | 'audit'>(initialSubTab ?? 'history');
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
   const [query, setQuery] = useState('');
   const [chanceFilter, setChanceFilter] = useState<'Все' | ChanceLevel>('Все');
   const [teamSummary, setTeamSummary] = useState<TeamSummaryResult | null>(null);

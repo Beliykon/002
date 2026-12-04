@@ -618,6 +618,7 @@ export function ChatInputPanel({
 
         <div className="flex items-center gap-2">
           <input
+            id="client-recon-input"
             type="text"
             value={clientReconTarget}
             onChange={(e) => onClientReconTargetChange(e.target.value)}
