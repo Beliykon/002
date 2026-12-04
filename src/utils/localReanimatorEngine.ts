@@ -10,6 +10,8 @@ import type {
   ChanceLevel,
   ChannelSwitchPlan,
   ClientProfile,
+  ClientReconRequest,
+  ClientReconResult,
   CrmSystem,
   DraftCheckRequest,
   DraftCheckResult,
@@ -195,12 +197,17 @@ export function runLocalAnalyze(req: AnalyzeRequest): AnalysisResult {
   ).replace(/[.!?]+$/, '');
   const isAgencyOrCrmDomain = /(crm|амо|битрикс|маркетинг|трафик|реклам|лид|агентств|saas)/i.test(text);
 
-  const s1 = effectiveAdvantage
+  const reconHook = req.clientRecon?.personalizationHooks?.[0]?.trim()
+    ? truncateAtWord(req.clientRecon.personalizationHooks[0].trim(), 95)
+    : '';
+  const combinedAdvantage = [reconHook, effectiveAdvantage].filter(Boolean).join('. ');
+
+  const s1 = combinedAdvantage
     ? withName(
         name,
         hasCompetitor
-          ? `согласен, разница в цифрах заметная — в дешёвых расчётах часто экономят на скрытых пунктах. ${effectiveAdvantage.charAt(0).toUpperCase()}${effectiveAdvantage.slice(1)}. Подскажите, ближе сейчас сравнить две сметы по пунктам или зафиксировать этап на пробу?`
-          : `чтобы не грузить лишними деталями: ${effectiveAdvantage.charAt(0).toLowerCase()}${effectiveAdvantage.slice(1)}. Подскажите, сейчас важнее уточнить сроки старта или разобрать расчёт по пунктам?`
+          ? `согласен, разница в цифрах заметная — в дешёвых расчётах часто экономят на скрытых пунктах. ${combinedAdvantage.charAt(0).toUpperCase()}${combinedAdvantage.slice(1)}. Подскажите, ближе сейчас сравнить две сметы по пунктам или зафиксировать этап на пробу?`
+          : `чтобы не грузить лишними деталями: ${combinedAdvantage.charAt(0).toLowerCase()}${combinedAdvantage.slice(1)}. Подскажите, сейчас важнее уточнить сроки старта или разобрать расчёт по пунктам?`
       )
     : req.segment === 'b2b'
       ? withName(
@@ -1832,4 +1839,39 @@ export function runLocalShiftAudit(req: ShiftAuditRequest): ShiftAuditResult {
   };
 }
 
+export function runLocalClientRecon(req: ClientReconRequest): ClientReconResult {
+  const query = req.companyOrUrl.trim();
+  const domainMatch = query.match(/(https?:\/\/[^\s,]+|(?:[a-zA-Z0-9-]+\.)+(?:ru|рф|com|net|org|io|ai|by|kz|uz|pro|studio|tech|shop|online|digital|store))/i);
+  const url = domainMatch?.[1]
+    ? /^https?:\/\//i.test(domainMatch[1])
+      ? domainMatch[1]
+      : `https://${domainMatch[1]}`
+    : '';
+  const cleanName = query.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  const bpAdvantage = req.businessProfile?.competitorAdvantages?.trim()
+    ? truncateAtWord(req.businessProfile.competitorAdvantages.trim(), 85)
+    : 'показать экономию бюджета и прозрачный расчёт по этапам';
 
+  return {
+    targetQuery: query,
+    companyName: cleanName,
+    companySummary: `Предварительный разбор компании «${cleanName}» (для живого поиска по сайту и новостям запустите серверную версию с Google Search).`,
+    offeringsAndFocus: [
+      req.segment === 'b2b'
+        ? 'Основной фокус на корпоративных заказчиках и сроках поставки'
+        : 'Прямая работа с частными клиентами и быстрый цикл заявки',
+      'Высокая чувствительность к скорости ответа и прозрачности сметы',
+    ],
+    painPointsOrGaps: [
+      `Потеря заявок на этапе после отправки цены — можно усилить за счёт: ${bpAdvantage.toLowerCase()}`,
+      'Недостаточно быстрая отработка сравнений с конкурентами',
+    ],
+    personalizationHooks: [
+      `Изучил специфику «${cleanName}»: вижу 2 способа сократить потери заявок на первом касании`,
+      'Привязка к текущей задаче клиента и быстрый тестовый шаг без лишнего согласования',
+    ],
+    readyIcebreaker: `Коллеги, посмотрел специфику «${cleanName}» перед следующим шагом — вижу пару точек, где можно быстрее выйти на окупаемость без раздувания сметы. Прислать короткую выжимку в 3 строчки или обсудим за 5 минут?`,
+    sources: url ? [{ title: cleanName, url }] : [],
+    isLiveSearch: false,
+  };
+}

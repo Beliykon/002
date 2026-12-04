@@ -3,6 +3,7 @@ import {
   runLocalBatchReanimate,
   runLocalCascade,
   runLocalCheckDraft,
+  runLocalClientRecon,
   runLocalLearnMaterial,
   runLocalMarginDefend,
   runLocalObjection,
@@ -15,6 +16,7 @@ import type {
   AnalyzeRequest,
   BatchReanimateRequest,
   CascadeRequest,
+  ClientReconRequest,
   DraftCheckRequest,
   LearnMaterialRequest,
   MarginDefendRequest,
@@ -49,6 +51,8 @@ function handleStaticFallback<TRes>(path: string, payload: unknown): TRes | null
   switch (path) {
     case '/api/analyze':
       return runLocalAnalyze(payload as AnalyzeRequest) as TRes;
+    case '/api/client-recon':
+      return runLocalClientRecon(payload as ClientReconRequest) as TRes;
     case '/api/objection':
       return runLocalObjection(payload as ObjectionReplyRequest) as TRes;
     case '/api/check-draft':

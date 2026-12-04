@@ -12,6 +12,9 @@ import type {
   CascadeResponse,
   ChannelSwitchPlan,
   ClientProfile,
+  ClientReconRequest,
+  ClientReconResult,
+  ClientReconSource,
   CrmLeadRow,
   CrmRadarRequest,
   CrmSendRequest,
@@ -456,6 +459,23 @@ async function startServer() {
 
       const learnedBlock = formatLearnedContextBlock(body.learnedContext);
       const businessBlock = formatBusinessProfileBlock(body.businessProfile);
+      const reconBlock = body.clientRecon?.companyName
+        ? [
+            `ЖИВАЯ РАЗВЕДКА ПО КОМПАНИИ КЛИЕНТА (${body.clientRecon.companyName}):`,
+            `Чем занимается: ${body.clientRecon.companySummary}`,
+            body.clientRecon.offeringsAndFocus.length > 0
+              ? `Фокус и продукты клиента: ${body.clientRecon.offeringsAndFocus.slice(0, 3).join('; ')}`
+              : '',
+            body.clientRecon.painPointsOrGaps.length > 0
+              ? `Узкие места / точки роста: ${body.clientRecon.painPointsOrGaps.slice(0, 3).join('; ')}`
+              : '',
+            body.clientRecon.personalizationHooks.length > 0
+              ? `Зацепки для гиперперсонализации (обязательно органично вплети хотя бы одну в Вариант 1 или Вариант 2): ${body.clientRecon.personalizationHooks.slice(0, 3).join(' | ')}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : '';
       const memoryBlock =
         typeof body.clientMemorySummary === 'string' && body.clientMemorySummary.trim()
           ? `ИСТОРИЯ КАСАНИЙ С ЭТИМ КЛИЕНТОМ (учитывай прошлые детали, не повторяй старые ошибки):\n${body.clientMemorySummary.trim().slice(0, 600)}`
@@ -468,6 +488,7 @@ async function startServer() {
         `Главный козырь / оффер компании: ${companyAdvantage}`,
         businessBlock,
         learnedBlock,
+        reconBlock,
         memoryBlock,
         '',
         'ПЕРЕПИСКА:',
@@ -1995,6 +2016,276 @@ async function startServer() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Ошибка отправки.';
       res.status(400).json({ error: msg });
+    }
+  });
+
+  function isSafePublicUrl(rawUrl: string): URL | null {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      const host = parsed.hostname.toLowerCase();
+      if (
+        !host ||
+        host === 'localhost' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        host === '[::1]' ||
+        /^(?:127\.|10\.|192\.168\.|0\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host) ||
+        /^\d+\.\d+\.\d+\.\d+$/.test(host)
+      ) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  async function fetchClientSiteSnapshot(candidateUrl: string): Promise<{
+    finalUrl: string;
+    title: string;
+    metaDescription: string;
+    headings: string[];
+    bodyText: string;
+  } | null> {
+    const safeUrl = isSafePublicUrl(candidateUrl);
+    if (!safeUrl) return null;
+
+    const tryUrls = [safeUrl.toString()];
+    if (!safeUrl.hostname.startsWith('www.')) {
+      const withWww = new URL(safeUrl.toString());
+      withWww.hostname = `www.${safeUrl.hostname}`;
+      tryUrls.push(withWww.toString());
+    }
+
+    for (const targetUrl of tryUrls) {
+      try {
+        const res = await fetch(targetUrl, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
+            Accept: 'text/html,application/xhtml+xml',
+            'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.8',
+          },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(6500),
+        });
+        if (!res.ok) continue;
+        const finalParsed = isSafePublicUrl(res.url || targetUrl);
+        if (!finalParsed) continue;
+
+        const html = (await res.text()).slice(0, 350000);
+        const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 160);
+        const metaDescription = (
+          html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([\s\S]*?)["']/i)?.[1] ??
+          html.match(/<meta[^>]+content=["']([\s\S]*?)["'][^>]+name=["']description["']/i)?.[1] ??
+          ''
+        )
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 320);
+
+        const headings = Array.from(html.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi))
+          .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+          .filter((h) => h.length >= 4 && h.length <= 120)
+          .slice(0, 10);
+
+        const cleanedBody = html
+          .replace(/<(script|style|noscript|svg|header|footer)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&nbsp;|&amp;|&quot;|&laquo;|&raquo;/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 6000);
+
+        if (cleanedBody.length >= 220 || title.length >= 5) {
+          return {
+            finalUrl: finalParsed.toString(),
+            title,
+            metaDescription,
+            headings,
+            bodyText: cleanedBody,
+          };
+        }
+      } catch {
+        // Try next candidate URL
+      }
+    }
+    return null;
+  }
+
+  const CLIENT_RECON_SCHEMA = {
+    type: Type.OBJECT,
+    properties: {
+      companyName: { type: Type.STRING },
+      companySummary: { type: Type.STRING },
+      offeringsAndFocus: { type: Type.ARRAY, items: { type: Type.STRING } },
+      painPointsOrGaps: { type: Type.ARRAY, items: { type: Type.STRING } },
+      personalizationHooks: { type: Type.ARRAY, items: { type: Type.STRING } },
+      readyIcebreaker: { type: Type.STRING },
+    },
+    required: [
+      'companyName',
+      'companySummary',
+      'offeringsAndFocus',
+      'painPointsOrGaps',
+      'personalizationHooks',
+      'readyIcebreaker',
+    ],
+  };
+
+  // 14. Живая ИИ-разведка компании клиента (Direct Live Site Scrape + Google Search Grounding + Structured Gemini Synthesis)
+  app.post('/api/client-recon', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as Partial<ClientReconRequest>;
+      const rawQuery = typeof body.companyOrUrl === 'string' ? body.companyOrUrl.trim() : '';
+
+      if (rawQuery.length < 2) {
+        res.status(400).json({
+          error: 'Укажите сайт клиента (например, site.ru) или название компании и город.',
+        });
+        return;
+      }
+
+      const segmentLabel = body.segment === 'b2b' ? 'B2B (чеки от 100к)' : 'B2C (услуги и быстрые продажи)';
+      const channelLabel = getChannelLabel(body.channel);
+      const businessBlock = formatBusinessProfileBlock(body.businessProfile);
+      const chatSnippet =
+        typeof body.chatText === 'string' && body.chatText.trim().length > 0
+          ? `Контекст переписки с клиентом:\n${body.chatText.trim().slice(0, 1500)}`
+          : '';
+
+      const domainOrUrlMatch = rawQuery.match(
+        /(https?:\/\/[^\s,]+|(?:[a-zA-Z0-9-]+\.)+(?:ru|рф|com|net|org|io|ai|by|kz|uz|pro|studio|tech|shop|online|digital|store|group|moscow|spb)(?:\/[^\s,]*)?)/i
+      );
+      const candidateUrl = domainOrUrlMatch?.[1]
+        ? /^https?:\/\//i.test(domainOrUrlMatch[1])
+          ? domainOrUrlMatch[1]
+          : `https://${domainOrUrlMatch[1]}`
+        : null;
+
+      const ai = getGeminiClient();
+      const sourcesMap = new Map<string, ClientReconSource>();
+
+      // Шаг 1: Прямое чтение сайта клиента (если передан домен/URL) и быстрая попытка Google Search Grounding
+      const siteSnapshot = candidateUrl ? await fetchClientSiteSnapshot(candidateUrl) : null;
+      if (siteSnapshot) {
+        sourcesMap.set(siteSnapshot.finalUrl, {
+          title: siteSnapshot.title || rawQuery,
+          url: siteSnapshot.finalUrl,
+        });
+      }
+
+      const siteContextBlock = siteSnapshot
+        ? [
+            `РЕАЛЬНОЕ СОДЕРЖИМОЕ САЙТА КЛИЕНТА (${siteSnapshot.finalUrl}):`,
+            siteSnapshot.title ? `Заголовок сайта: ${siteSnapshot.title}` : '',
+            siteSnapshot.metaDescription ? `Описание (meta): ${siteSnapshot.metaDescription}` : '',
+            siteSnapshot.headings.length > 0 ? `Заголовки разделов: ${siteSnapshot.headings.join(' | ')}` : '',
+            siteSnapshot.bodyText ? `Текст со страницы:\n${siteSnapshot.bodyText}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : '';
+
+      let searchGroundedNotes = '';
+      let usedGoogleSearch = false;
+
+      if (!siteSnapshot || siteSnapshot.bodyText.length < 400) {
+        try {
+          const searchResp = await withTimeout(
+            ai.models.generateContent({
+              model: 'gemini-4-hydrogen',
+              contents: `Найди ключевые факты о компании «${rawQuery}» (чем занимается, ключевые услуги/товары, сильные стороны, новости). Ответь кратко в 5-6 фактах.`,
+              config: {
+                tools: [{ googleSearch: {} }],
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              },
+            }),
+            8500
+          );
+          if (searchResp.text?.trim()) {
+            searchGroundedNotes = `ФАКТЫ ИЗ ПОИСКА GOOGLE:\n${searchResp.text.trim().slice(0, 2200)}`;
+            usedGoogleSearch = true;
+          }
+          const groundingChunks = searchResp.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+          for (const chunk of groundingChunks) {
+            const webUri = chunk.web?.uri?.trim();
+            if (webUri && /^https?:\/\//i.test(webUri) && !sourcesMap.has(webUri)) {
+              sourcesMap.set(webUri, {
+                title: chunk.web?.title?.trim() || webUri,
+                url: webUri,
+              });
+            }
+          }
+        } catch {
+          // Если у ключа исчерпана квота Google Search Grounding, продолжаем через прямое чтение сайта и ИИ-анализ
+        }
+      }
+
+      const reconPrompt = [
+        `Подготовь B2B/B2C-досье разведки по клиенту: "${rawQuery.slice(0, 220)}".`,
+        `Сегмент пользователя: ${segmentLabel}. Канал касания: ${channelLabel}.`,
+        businessBlock,
+        siteContextBlock,
+        searchGroundedNotes,
+        chatSnippet,
+        '',
+        'ЗАДАЧА:',
+        '1. companyName — точное название компании.',
+        '2. companySummary — 1–2 предложения: чем занимается, кто целевая аудитория и на чём делает упор.',
+        '3. offeringsAndFocus — 2–4 конкретных продукта, услуги или акцента компании.',
+        '4. painPointsOrGaps — 2–3 точки роста или уязвимых места (за что можно зацепиться нашему продукту/услуге из Паспорта бизнеса).',
+        '5. personalizationHooks — 2–3 живые зацепки для диалога, показывающие что мы реально изучили бизнес клиента.',
+        '6. readyIcebreaker — готовое короткое сообщение для мессенджера (2–3 предложения, без стоп-слов «актуально», «напоминаю о себе», «вы подумали») с живым фактом о клиенте и лёгким вопросом в конце.',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const response = await generateWithResilience({
+        ai,
+        timeoutMs: 18000,
+        contents: reconPrompt,
+        config: {
+          systemInstruction:
+            'Ты — старший B2B/B2C-аналитик и РОП в РФ. Если передано содержимое сайта или факты из поиска — опирайся строго на них и не выдумывай лишнего. Если внешних данных мало — опирайся на специфику известного бренда или ниши компании из названия и переписки. Отвечай строго на русском языке по JSON-схеме.',
+          responseMimeType: 'application/json',
+          responseSchema: CLIENT_RECON_SCHEMA,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const parsedData = parseJsonSafe<Partial<ClientReconResult>>(response.text);
+      const cleanList = (arr: unknown, limit: number): string[] =>
+        Array.isArray(arr)
+          ? arr
+              .map((v) => String(v ?? '').trim())
+              .filter(Boolean)
+              .slice(0, limit)
+          : [];
+
+      const reconResult: ClientReconResult = {
+        targetQuery: rawQuery,
+        companyName: String(parsedData.companyName ?? rawQuery).trim() || rawQuery,
+        companySummary:
+          String(parsedData.companySummary ?? '').trim() ||
+          `Информация по компании «${rawQuery}» собрана.`,
+        offeringsAndFocus: cleanList(parsedData.offeringsAndFocus, 4),
+        painPointsOrGaps: cleanList(parsedData.painPointsOrGaps, 3),
+        personalizationHooks: cleanList(parsedData.personalizationHooks, 3),
+        readyIcebreaker:
+          String(parsedData.readyIcebreaker ?? '').trim() ||
+          `Коллеги, посмотрел ваш проект перед следующим шагом — есть пара идей, как ускорить конверсию заявок. Показать в двух словах?`,
+        sources: Array.from(sourcesMap.values()).slice(0, 5),
+        isLiveSearch: Boolean(siteSnapshot || usedGoogleSearch),
+      };
+
+      res.json(reconResult);
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
     }
   });
 

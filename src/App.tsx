@@ -23,6 +23,8 @@ import type {
   AnalyzeRequest,
   BusinessProfile,
   ClientMemoryEntry,
+  ClientReconRequest,
+  ClientReconResult,
   CrmSystem,
   LearnedKnowledgeSummary,
   LearnedMaterialItem,
@@ -169,6 +171,10 @@ export default function App() {
   const [currentRecordId, setCurrentRecordId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [clientReconTarget, setClientReconTarget] = useState('');
+  const [clientRecon, setClientRecon] = useState<ClientReconResult | null>(null);
+  const [isReconLoading, setIsReconLoading] = useState(false);
+  const [reconError, setReconError] = useState<string | null>(null);
 
   const [history, setHistory] = useState<SavedAnalysisRecord[]>(loadSavedHistory);
   const [learnedItems, setLearnedItems] = useState<LearnedMaterialItem[]>(loadSavedLearnedItems);
@@ -339,6 +345,9 @@ export default function App() {
     setResult(null);
     setCurrentRecordId(null);
     setError(null);
+    setClientReconTarget('');
+    setClientRecon(null);
+    setReconError(null);
     setActiveView('workspace');
   };
 
@@ -394,6 +403,7 @@ export default function App() {
         learnedContext,
         businessProfile,
         clientMemorySummary,
+        clientRecon: clientRecon ?? undefined,
       };
 
       const data = await postApi<AnalysisResult>('/api/analyze', payload);
@@ -497,6 +507,32 @@ export default function App() {
 
   const handleAnalyze = () => {
     void runAnalysis();
+  };
+
+  const handleRunClientRecon = async (overrideQuery?: string) => {
+    const query = (overrideQuery ?? clientReconTarget).trim();
+    if (query.length < 2 || isReconLoading) return;
+    if (overrideQuery !== undefined) {
+      setClientReconTarget(overrideQuery);
+    }
+    setIsReconLoading(true);
+    setReconError(null);
+    try {
+      const data = await postApi<ClientReconResult>('/api/client-recon', {
+        companyOrUrl: query,
+        chatText: chatText.trim() || undefined,
+        segment,
+        channel,
+        businessProfile,
+      } satisfies ClientReconRequest);
+      setClientRecon(data);
+    } catch (err) {
+      setReconError(
+        err instanceof Error ? err.message : 'Не удалось провести разведку по клиенту.'
+      );
+    } finally {
+      setIsReconLoading(false);
+    }
   };
 
   const handleRunDemoNow = () => {
@@ -768,6 +804,12 @@ export default function App() {
                 onInsertDemoChat={handleInsertDemoChat}
                 onAnalyze={handleAnalyze}
                 isLoading={isLoading}
+                clientReconTarget={clientReconTarget}
+                onClientReconTargetChange={setClientReconTarget}
+                onRunClientRecon={(q) => void handleRunClientRecon(q)}
+                isReconLoading={isReconLoading}
+                reconError={reconError}
+                hasClientRecon={Boolean(clientRecon)}
               />
             </div>
 
@@ -786,6 +828,13 @@ export default function App() {
                 learnedContext={learnedContext}
                 businessProfile={businessProfile}
                 conversionLeader={conversionLeader}
+                clientRecon={clientRecon}
+                isReconLoading={isReconLoading}
+                reconError={reconError}
+                onClearClientRecon={() => setClientRecon(null)}
+                onReanalyzeWithRecon={
+                  chatText.trim().length >= 15 ? () => void runAnalysis() : undefined
+                }
                 onToggleRescued={() => {
                   if (currentRecordId) handleToggleRescued(currentRecordId);
                 }}

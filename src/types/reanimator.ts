@@ -65,6 +65,31 @@ export interface AnalysisResult {
   ropTip: string;
 }
 
+export interface ClientReconSource {
+  title: string;
+  url: string;
+}
+
+export interface ClientReconResult {
+  targetQuery: string;
+  companyName: string;
+  companySummary: string;
+  offeringsAndFocus: string[];
+  painPointsOrGaps: string[];
+  personalizationHooks: string[];
+  readyIcebreaker: string;
+  sources: ClientReconSource[];
+  isLiveSearch: boolean;
+}
+
+export interface ClientReconRequest {
+  companyOrUrl: string;
+  chatText?: string;
+  segment: SalesSegment;
+  channel: MessengerChannel;
+  businessProfile?: BusinessProfile;
+}
+
 export interface AnalyzeRequest {
   chatText: string;
   segment: SalesSegment;
@@ -75,6 +100,7 @@ export interface AnalyzeRequest {
   learnedContext?: LearnedKnowledgeSummary;
   businessProfile?: BusinessProfile;
   clientMemorySummary?: string;
+  clientRecon?: ClientReconResult;
 }
 
 export interface ExtractChatRequest {

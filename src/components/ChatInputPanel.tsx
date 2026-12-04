@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   FileSpreadsheet,
+  Globe,
   History,
   Loader2,
   Mic,
@@ -44,6 +45,12 @@ interface ChatInputPanelProps {
   onInsertDemoChat: () => void;
   onAnalyze: () => void;
   isLoading: boolean;
+  clientReconTarget: string;
+  onClientReconTargetChange: (value: string) => void;
+  onRunClientRecon: (overrideQuery?: string) => void;
+  isReconLoading: boolean;
+  reconError: string | null;
+  hasClientRecon: boolean;
 }
 
 const SILENCE_BUCKETS: SilenceBucket[] = ['1-2 дня', '3-7 дней', 'Более недели'];
@@ -78,6 +85,12 @@ export function ChatInputPanel({
   onInsertDemoChat,
   onAnalyze,
   isLoading,
+  clientReconTarget,
+  onClientReconTargetChange,
+  onRunClientRecon,
+  isReconLoading,
+  reconError,
+  hasClientRecon,
 }: ChatInputPanelProps) {
   const mediaFileInputRef = useRef<HTMLInputElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -105,6 +118,16 @@ export function ChatInputPanel({
     /(?:\b(?:ооо|ип|зао|гк|кп|ндс|счет|сч[её]т|договор|смет|снабж|финдир|директор|цех|ангар|опт|отгрузк)\b|\d+\s*млн|[1-9]\d{2}\s*000)/i.test(
       lowerChat
     );
+
+  const detectedReconCandidate = (() => {
+    if (chatText.trim().length < 8) return null;
+    const urlMatch = chatText.match(
+      /(https?:\/\/[^\s,)]+|(?:[a-zA-Z0-9-]+\.)+(?:ru|рф|com|io|pro|studio|online|group|tech|shop))/i
+    );
+    if (urlMatch?.[1]) return urlMatch[1];
+    const orgMatch = chatText.match(/((?:ООО|ГК|ИП|ЗАО)\s*[«"]?[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z0-9\s-]{2,26}[»"]?)/);
+    return orgMatch?.[1]?.trim() ?? null;
+  })();
 
   useEffect(() => {
     return () => {
@@ -568,6 +591,63 @@ export function ChatInputPanel({
             </p>
           </div>
         ) : null}
+      </div>
+
+      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+            <Globe className="w-3.5 h-3.5 text-blue-700" />
+            Разведка клиента в сети
+          </span>
+          {hasClientRecon ? (
+            <span className="text-[11px] font-semibold text-emerald-700">
+              Досье собрано · учтётся в ответах
+            </span>
+          ) : detectedReconCandidate && !clientReconTarget.trim() ? (
+            <button
+              type="button"
+              onClick={() => onRunClientRecon(detectedReconCandidate)}
+              className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+            >
+              Найдено: {detectedReconCandidate} — пробить →
+            </button>
+          ) : (
+            <span className="text-[11px] text-slate-400">необязательно</span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={clientReconTarget}
+            onChange={(e) => onClientReconTargetChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && clientReconTarget.trim().length >= 2) {
+                e.preventDefault();
+                onRunClientRecon();
+              }
+            }}
+            placeholder="Сайт или название компании: например, vkusvill.ru или СтройГрупп"
+            className="flex-1 min-w-0 px-3 py-2 text-xs text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+          />
+          <button
+            type="button"
+            disabled={isReconLoading || clientReconTarget.trim().length < 2}
+            onClick={() => onRunClientRecon()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
+          >
+            {isReconLoading ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Ищу...
+              </>
+            ) : (
+              'Пробить'
+            )}
+          </button>
+        </div>
+
+        {reconError ? <p className="text-xs text-red-700">{reconError}</p> : null}
       </div>
 
       <div>
