@@ -182,6 +182,9 @@ function formatLearnedContextBlock(ctx?: LearnedKnowledgeSummary): string {
   if (Array.isArray(ctx.antiPatterns) && ctx.antiPatterns.length > 0) {
     parts.push(`Выявленные ошибки и запрещённые фразы компании: ${ctx.antiPatterns.slice(0, 6).join(' | ')}`);
   }
+  if (ctx.winningPatternNote?.trim()) {
+    parts.push(`РЕАЛЬНАЯ КОНВЕРСИЯ КОМАНДЫ (A/B статистика побед): ${ctx.winningPatternNote.trim().slice(0, 300)}`);
+  }
   if (parts.length === 0) return '';
   return `НАКОПЛЕННАЯ БАЗА ЗНАНИЙ ИЗ СКРИПТОВ И ДИАЛОГОВ ПОЛЬЗОВАТЕЛЯ (используй как приоритетный контекст):\n${parts.join('\n')}`;
 }
@@ -240,6 +243,10 @@ const SYSTEM_INSTRUCTION = `Ты — директор по продажам (Р�
    - verdict: 1 емкая строка (где потеряли клиента и почему он ушел в тишину).
    - chanceLevel: "Высокий", "Средний" или "Низкий".
    - chanceNote: 1 короткая фраза пояснения (4-8 слов).
+   - recommendedScenarioId: какой из 3 вариантов ("expert_value", "tension_release" или "eco_close") сработает лучше всего именно в этом диалоге.
+   - recommendedReason: 4-8 слов почему именно этот вариант лучше сейчас.
+   - managerMistakeQuote: точная короткая цитата или шаг менеджера из чата, где потеряли инициативу (если ошибка очевидна).
+   - extractedDealBudgetRub: сумма сделки в рублях целым числом, если в переписке упоминается цена/бюджет (например 2400000 или 180000), иначе 0.
 2. scenario1 (Вариант 1 — Мягкий заход через пользу / Экспертный):
    Короткое сообщение с инсайтом, кейсом или полезным уточнением по задаче клиента + легкий вопрос на 5 секунд. Если пользователь передал козырь/оффер компании — органично используй его здесь!
 3. scenario2 (Вариант 2 — Снятие напряжения / Пересборка):
@@ -270,8 +277,15 @@ const ANALYSIS_SCHEMA = {
         verdict: { type: Type.STRING },
         chanceLevel: { type: Type.STRING, enum: ['Высокий', 'Средний', 'Низкий'] },
         chanceNote: { type: Type.STRING },
+        recommendedScenarioId: {
+          type: Type.STRING,
+          enum: ['expert_value', 'tension_release', 'eco_close'],
+        },
+        recommendedReason: { type: Type.STRING },
+        managerMistakeQuote: { type: Type.STRING },
+        extractedDealBudgetRub: { type: Type.NUMBER },
       },
-      required: ['verdict', 'chanceLevel', 'chanceNote'],
+      required: ['verdict', 'chanceLevel', 'chanceNote', 'recommendedScenarioId', 'recommendedReason'],
     },
     clientProfile: {
       type: Type.OBJECT,
@@ -326,6 +340,10 @@ interface RawGeminiResponse {
     verdict: string;
     chanceLevel: 'Высокий' | 'Средний' | 'Низкий';
     chanceNote: string;
+    recommendedScenarioId?: 'expert_value' | 'tension_release' | 'eco_close';
+    recommendedReason?: string;
+    managerMistakeQuote?: string;
+    extractedDealBudgetRub?: number;
   };
   clientProfile?: ClientProfile;
   channelSwitchPlan?: ChannelSwitchPlan;
@@ -475,8 +493,23 @@ async function startServer() {
 
       const parsed = parseJsonSafe<RawGeminiResponse>(response.text);
 
+      const cleanBudget =
+        typeof parsed.diagnosis.extractedDealBudgetRub === 'number' &&
+        Number.isFinite(parsed.diagnosis.extractedDealBudgetRub) &&
+        parsed.diagnosis.extractedDealBudgetRub >= 1000
+          ? Math.round(parsed.diagnosis.extractedDealBudgetRub)
+          : undefined;
+
       const result: AnalysisResult = {
-        diagnosis: parsed.diagnosis,
+        diagnosis: {
+          verdict: parsed.diagnosis.verdict,
+          chanceLevel: parsed.diagnosis.chanceLevel,
+          chanceNote: parsed.diagnosis.chanceNote,
+          recommendedScenarioId: parsed.diagnosis.recommendedScenarioId,
+          recommendedReason: parsed.diagnosis.recommendedReason,
+          managerMistakeQuote: parsed.diagnosis.managerMistakeQuote?.trim() || undefined,
+          extractedDealBudgetRub: cleanBudget,
+        },
         clientProfile: parsed.clientProfile,
         channelSwitchPlan: parsed.channelSwitchPlan,
         scenarios: [

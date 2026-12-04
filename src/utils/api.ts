@@ -72,7 +72,7 @@ function handleStaticFallback<TRes>(path: string, payload: unknown): TRes | null
     case '/api/crm/radar':
     case '/api/crm/send':
       throw new Error(
-        'Прямое подключение к amoCRM / Битрикс24 / Wazzup работает через серверную часть (см. раздел «Подключение»). На статическом сайте используйте загрузку Excel или вставку таблицы.'
+        'Прямое подключение к amoCRM / Битрикс24 / Wazzup работает через серверную часть (см. раздел «Подключение и гид»). На статическом сайте используйте загрузку Excel или вставку таблицы.'
       );
     case '/api/extract-chat':
     case '/api/transcribe-audio':

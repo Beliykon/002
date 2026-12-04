@@ -43,7 +43,35 @@ const SAVED_MARGIN_STORAGE_KEY = 'reanimator_saved_margin_v1';
 const BUSINESS_PROFILE_STORAGE_KEY = 'reanimator_business_profile_v1';
 const CLIENT_MEMORY_STORAGE_KEY = 'reanimator_client_memory_v1';
 
+function decodeSharedPartnerHash(): { profile: BusinessProfile; averageCheck?: number } | null {
+  try {
+    const hash = window.location.hash || '';
+    const match = hash.match(/bp=([A-Za-z0-9\-_]+)/);
+    if (!match?.[1]) return null;
+    const b64 = match[1].replace(/-/g, '+').replace(/_/g, '/');
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const json = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(json) as { p?: Partial<BusinessProfile>; c?: number };
+    if (!parsed?.p) return null;
+    return {
+      profile: { ...EMPTY_BUSINESS_PROFILE, ...parsed.p },
+      averageCheck:
+        typeof parsed.c === 'number' && Number.isFinite(parsed.c) && parsed.c > 0
+          ? Math.round(parsed.c)
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function loadSavedBusinessProfile(): BusinessProfile {
+  const shared = decodeSharedPartnerHash();
+  if (shared) return shared.profile;
   try {
     const raw = localStorage.getItem(BUSINESS_PROFILE_STORAGE_KEY);
     if (!raw) return EMPTY_BUSINESS_PROFILE;
@@ -98,6 +126,8 @@ function loadSavedHistory(): SavedAnalysisRecord[] {
 }
 
 function loadSavedCheck(): number {
+  const shared = decodeSharedPartnerHash();
+  if (shared?.averageCheck) return shared.averageCheck;
   try {
     const raw = localStorage.getItem(CHECK_STORAGE_KEY);
     if (!raw) return 50000;
@@ -153,6 +183,12 @@ export default function App() {
     dealAmount?: number;
   } | null>(null);
   const [simulatorFocusId, setSimulatorFocusId] = useState<string | null>(null);
+  const [guideInitialSection, setGuideInitialSection] = useState<'tabs' | 'setup'>('tabs');
+  const [sharedBannerName, setSharedBannerName] = useState<string | null>(() => {
+    const shared = decodeSharedPartnerHash();
+    if (!shared) return null;
+    return shared.profile.companyName.trim() || shared.profile.niche.trim() || 'ваша компания';
+  });
 
   useEffect(() => {
     try {
@@ -239,14 +275,23 @@ export default function App() {
   const learnedContext = useMemo<LearnedKnowledgeSummary>(() => {
     const unique = (arr: string[]) =>
       Array.from(new Set(arr.map((s) => s.trim()).filter(Boolean))).slice(0, 8);
+    const scenarioNameMap: Record<ScenarioId, string> = {
+      expert_value: 'Вариант 1 (Мягкий заход через пользу)',
+      tension_release: 'Вариант 2 (Снятие напряжения / Пересборка)',
+      eco_close: 'Вариант 3 (Экологичное закрытие)',
+    };
+    const winningPatternNote = conversionLeader
+      ? `Чаще всего у этой компании срабатывает ${scenarioNameMap[conversionLeader.scenarioId]} — ${conversionLeader.ratePct}% побед (${conversionLeader.rescuedCount} спасённых сделок).`
+      : undefined;
     return {
       titles: unique(learnedItems.map((i) => i.title)),
       keyFacts: unique(learnedItems.map((i) => i.keyFacts)),
       winningPhrases: unique(learnedItems.flatMap((i) => i.winningPhrases)),
       objections: unique(learnedItems.flatMap((i) => i.objections)),
       antiPatterns: unique(learnedItems.flatMap((i) => i.antiPatterns)),
+      winningPatternNote,
     };
-  }, [learnedItems]);
+  }, [learnedItems, conversionLeader]);
 
   const addOrUpdateLearnedItem = (item: LearnedMaterialItem) => {
     setLearnedItems((prev) => {
@@ -300,6 +345,7 @@ export default function App() {
   const handleSelectView = (view: AppView) => {
     if (view !== 'antislip') setAntiSlipBridge(null);
     if (view !== 'simulator') setSimulatorFocusId(null);
+    if (view === 'guide') setGuideInitialSection('tabs');
     setActiveView(view);
   };
 
@@ -469,12 +515,18 @@ export default function App() {
     });
   };
 
-  const handleSendToMarginDefender = (sourceChat: string) => {
+  const handleSendToMarginDefender = (sourceChat: string, extractedBudgetRub?: number) => {
     const snippet = sourceChat.trim().slice(0, 420);
+    const targetDealAmount =
+      extractedBudgetRub && extractedBudgetRub >= 1000
+        ? extractedBudgetRub
+        : averageCheck > 0
+          ? averageCheck
+          : undefined;
     setAntiSlipBridge({
       mode: 'margin',
       objection: snippet || 'Просят скидку или сравнивают с конкурентом',
-      dealAmount: averageCheck > 0 ? averageCheck : undefined,
+      dealAmount: targetDealAmount,
     });
     setActiveView('antislip');
   };
@@ -633,6 +685,27 @@ export default function App() {
       />
 
       <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {sharedBannerName ? (
+          <div className="bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-xl px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Загружен настроенный паспорт бизнеса:</strong> «{sharedBannerName}» (средний чек{' '}
+              {new Intl.NumberFormat('ru-RU').format(averageCheck)} ₽). Все ответы уже адаптированы под компанию.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSharedBannerName(null);
+                if (window.location.hash.includes('bp=')) {
+                  window.history.replaceState(null, '', window.location.pathname + window.location.search);
+                }
+              }}
+              className="font-semibold text-emerald-800 hover:underline cursor-pointer"
+            >
+              Скрыть
+            </button>
+          </div>
+        ) : null}
+
         <RevenueAnchorBar
           averageCheck={averageCheck}
           onAverageCheckChange={handleAverageCheckChange}
@@ -642,7 +715,39 @@ export default function App() {
         />
 
         {activeView === 'workspace' ? (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="space-y-5">
+            {history.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-slate-700">
+                  <span className="font-bold text-slate-900">Старт за 60 секунд:</span>
+                  <span>
+                    <strong className="text-blue-700">1.</strong>{' '}
+                    <button
+                      type="button"
+                      onClick={() => setIsBusinessModalOpen(true)}
+                      className="underline decoration-blue-300 hover:text-blue-700 font-semibold cursor-pointer"
+                    >
+                      Настройте паспорт (или выберите пресет)
+                    </button>
+                  </span>
+                  <span>
+                    <strong className="text-blue-700">2.</strong> Вставьте переписку, фото или голос
+                  </span>
+                  <span>
+                    <strong className="text-blue-700">3.</strong> Отправьте лучший ответ в TG / WA
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRunDemoNow}
+                  className="px-3 py-1.5 font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Показать на примере →
+                </button>
+              </div>
+            ) : null}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-5">
               <ChatInputPanel
                 segment={segment}
@@ -695,6 +800,7 @@ export default function App() {
                 onUpdateScenarioMessage={handleUpdateScenarioMessage}
               />
             </div>
+            </div>
           </div>
         ) : null}
 
@@ -707,6 +813,7 @@ export default function App() {
             companyAdvantage={companyAdvantage}
             learnedContext={learnedContext}
             businessProfile={businessProfile}
+            onOpenBusinessProfile={() => setIsBusinessModalOpen(true)}
             initialMode={antiSlipBridge?.mode}
             initialMarginObjection={antiSlipBridge?.objection}
             initialDealAmount={antiSlipBridge?.dealAmount}
@@ -720,10 +827,14 @@ export default function App() {
             onSegmentChange={handleSegmentChange}
             crm={crm}
             onCrmChange={setCrm}
+            averageCheck={averageCheck}
             companyAdvantage={companyAdvantage}
             learnedContext={learnedContext}
             businessProfile={businessProfile}
-            onOpenGuide={() => handleSelectView('guide')}
+            onOpenGuide={() => {
+              setGuideInitialSection('setup');
+              setActiveView('guide');
+            }}
           />
         ) : null}
 
@@ -735,6 +846,7 @@ export default function App() {
             learnedItems={learnedItems}
             learnedContext={learnedContext}
             businessProfile={businessProfile}
+            onOpenBusinessProfile={() => setIsBusinessModalOpen(true)}
             onAddLearnedItem={addOrUpdateLearnedItem}
             onRemoveLearnedItem={removeLearnedItem}
             onClearLearnedItems={() => setLearnedItems([])}
@@ -760,6 +872,9 @@ export default function App() {
           <IntegrationGuideView
             onOpenBatchCrm={() => setActiveView('crm')}
             onOpenAntiSlip={() => setActiveView('antislip')}
+            onSelectView={handleSelectView}
+            onOpenBusinessProfile={() => setIsBusinessModalOpen(true)}
+            initialSection={guideInitialSection}
           />
         ) : null}
       </main>
@@ -768,6 +883,7 @@ export default function App() {
         key={isBusinessModalOpen ? 'open' : 'closed'}
         isOpen={isBusinessModalOpen}
         profile={businessProfile}
+        averageCheck={averageCheck}
         onSave={setBusinessProfile}
         onClose={() => setIsBusinessModalOpen(false)}
       />

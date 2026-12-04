@@ -21,7 +21,7 @@ export function TopBar({
     { id: 'crm', label: 'База CRM' },
     { id: 'simulator', label: 'Тренажер' },
     { id: 'history', label: 'История и аудит', count: historyCount },
-    { id: 'guide', label: 'Подключение' },
+    { id: 'guide', label: 'Подключение и гид' },
   ];
 
   return (

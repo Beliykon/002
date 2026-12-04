@@ -5,11 +5,10 @@ import {
   ChevronDown,
   ChevronUp,
   FileSpreadsheet,
-  FileText,
   History,
-  ImagePlus,
   Loader2,
   Mic,
+  Paperclip,
   Sparkles,
   Square,
 } from 'lucide-react';
@@ -80,9 +79,7 @@ export function ChatInputPanel({
   onAnalyze,
   isLoading,
 }: ChatInputPanelProps) {
-  const imageInputRef = useRef<HTMLInputElement>(null);
-  const audioInputRef = useRef<HTMLInputElement>(null);
-  const textFileInputRef = useRef<HTMLInputElement>(null);
+  const mediaFileInputRef = useRef<HTMLInputElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
@@ -100,6 +97,14 @@ export function ChatInputPanel({
   const detectedStopPhrases = detectStopPhrases(chatText);
   const isMediaBusy = isExtractingImage || isTranscribingAudio;
   const canSubmit = chatText.trim().length >= 15 && !isLoading && !isMediaBusy && !isRecordingVoice;
+
+  const lowerChat = chatText.toLowerCase();
+  const looksLikeB2b =
+    chatText.trim().length >= 25 &&
+    segment === 'b2c' &&
+    /(?:\b(?:ооо|ип|зао|гк|кп|ндс|счет|сч[её]т|договор|смет|снабж|финдир|директор|цех|ангар|опт|отгрузк)\b|\d+\s*млн|[1-9]\d{2}\s*000)/i.test(
+      lowerChat
+    );
 
   useEffect(() => {
     return () => {
@@ -306,17 +311,12 @@ export function ChatInputPanel({
     }
   };
 
-  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDragging(false);
-    const file = e.dataTransfer?.files?.[0];
-    if (!file) return;
+  const dispatchAnyFile = (file: File) => {
     if (file.type.startsWith('image/')) {
       void processImageFile(file);
     } else if (
       file.type.startsWith('audio/') ||
-      file.name.endsWith('.ogg') ||
-      file.name.endsWith('.opus')
+      /\.(ogg|opus|mp3|wav|m4a|aac|webm)$/i.test(file.name)
     ) {
       void processAudioFile(file);
     } else if (
@@ -324,7 +324,17 @@ export function ChatInputPanel({
       /\.(txt|md|csv)$/i.test(file.name)
     ) {
       void processTextFile(file);
+    } else {
+      setMediaError('Поддерживаются скриншоты (PNG/JPG), голосовые (OGG/MP3/WAV) и текстовые файлы (.txt/.csv).');
     }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    dispatchAnyFile(file);
   };
 
   return (
@@ -415,87 +425,40 @@ export function ChatInputPanel({
             2. Переписка, скриншот или голосовое
           </label>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <input
-              ref={imageInputRef}
+              ref={mediaFileInputRef}
               type="file"
-              accept="image/png,image/jpeg,image/webp"
+              accept="image/png,image/jpeg,image/webp,audio/*,.ogg,.opus,.mp3,.wav,.m4a,.txt,.md,.csv,text/plain"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) void processImageFile(file);
+                if (file) dispatchAnyFile(file);
                 e.target.value = '';
               }}
             />
-            <input
-              ref={audioInputRef}
-              type="file"
-              accept="audio/*,.ogg,.opus,.mp3,.wav,.m4a"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void processAudioFile(file);
-                e.target.value = '';
-              }}
-            />
-
-            <input
-              ref={textFileInputRef}
-              type="file"
-              accept=".txt,.md,.csv,text/plain"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void processTextFile(file);
-                e.target.value = '';
-              }}
-            />
-
-            <button
-              type="button"
-              disabled={isMediaBusy}
-              onClick={() => textFileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              Файл
-            </button>
 
             <button
               type="button"
               disabled={isMediaBusy || isRecordingVoice}
-              onClick={() => imageInputRef.current?.click()}
-              title="Распознать переписку или КП конкурента со скриншота"
-              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              onClick={() => mediaFileInputRef.current?.click()}
+              title="Загрузить скриншот чата/КП конкурента, голосовое или .txt файл"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               {isExtractingImage ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   Скан...
                 </>
-              ) : (
-                <>
-                  <ImagePlus className="w-3.5 h-3.5" />
-                  Скрин / КП
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              disabled={isMediaBusy || isRecordingVoice}
-              onClick={() => audioInputRef.current?.click()}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              {isTranscribingAudio ? (
+              ) : isTranscribingAudio ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   Расшифровка...
                 </>
               ) : (
                 <>
-                  <Mic className="w-3.5 h-3.5" />
-                  Голос. файл
+                  <Paperclip className="w-3.5 h-3.5 text-blue-700" />
+                  Фото / Аудио / Файл
                 </>
               )}
             </button>
@@ -504,10 +467,10 @@ export function ChatInputPanel({
               type="button"
               disabled={isMediaBusy}
               onClick={() => void toggleVoiceRecording()}
-              className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+              className={`inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                 isRecordingVoice
                   ? 'bg-red-600 text-white'
-                  : 'text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200'
+                  : 'text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200'
               }`}
             >
               {isRecordingVoice ? (
@@ -526,9 +489,9 @@ export function ChatInputPanel({
             <button
               type="button"
               onClick={onInsertDemoChat}
-              className="text-xs font-semibold text-blue-700 hover:text-blue-800 hover:underline transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="text-xs font-semibold text-blue-700 hover:text-blue-800 hover:underline transition-colors whitespace-nowrap shrink-0 cursor-pointer ml-1"
             >
-              Вставить демо-чат
+              Пример
             </button>
           </div>
         </div>
@@ -551,14 +514,27 @@ export function ChatInputPanel({
             onPaste={handlePaste}
             placeholder={
               segment === 'b2b'
-                ? 'Вставьте переписку из Wazzup / Telegram / MAX, скриншот (Ctrl+V) или перетащите голосовое сообщение клиента...'
-                : 'Вставьте переписку из Wazzup / Telegram / MAX, скриншот (Ctrl+V) или загрузите голосовое...'
+                ? 'Вставьте переписку, скриншот (Ctrl+V) или перетащите фото/голосовое сюда...'
+                : 'Вставьте переписку, скриншот (Ctrl+V) или перетащите фото/голосовое сюда...'
             }
-            className="w-full min-h-[210px] p-3.5 text-sm leading-relaxed text-slate-900 bg-slate-50/50 border border-slate-200 rounded-xl resize-y focus:outline-none focus:ring-2 focus:ring-blue-700 focus:border-blue-700 focus:bg-white transition-colors"
+            className="w-full min-h-[205px] p-3.5 text-sm leading-relaxed text-slate-900 bg-slate-50/50 border border-slate-200 rounded-xl resize-y focus:outline-none focus:ring-2 focus:ring-blue-700 focus:border-blue-700 focus:bg-white transition-colors"
           />
         </div>
 
         {mediaError ? <p className="mt-2 text-xs text-red-700">{mediaError}</p> : null}
+
+        {looksLikeB2b ? (
+          <div className="mt-2.5 px-3 py-2 rounded-lg border border-blue-200 bg-blue-50/70 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-950">
+            <span>Похоже на B2B-переписку (упомянута смета, КП или крупная сумма).</span>
+            <button
+              type="button"
+              onClick={() => onSegmentChange('b2b')}
+              className="font-bold text-blue-700 hover:underline cursor-pointer whitespace-nowrap"
+            >
+              Переключить на B2B →
+            </button>
+          </div>
+        ) : null}
 
         {competitorKpInsight ? (
           <div className="mt-2.5 p-3 rounded-lg border border-blue-200 bg-blue-50/70 flex items-start gap-2.5">

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
+  Briefcase,
   CheckCheck,
   ChevronDown,
   ChevronUp,
@@ -14,6 +15,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { countFilledBusinessBlocks } from '../data/businessPresets';
 import { SIMULATOR_SCENARIOS } from '../data/simulatorPlaybooks';
 import { postApi, streamSimulatorTurn } from '../utils/api';
 import { getScenarioAvatar } from '../utils/clientAvatars';
@@ -40,6 +42,7 @@ interface SimulatorViewProps {
   learnedItems: LearnedMaterialItem[];
   learnedContext: LearnedKnowledgeSummary;
   businessProfile?: BusinessProfile;
+  onOpenBusinessProfile?: () => void;
   onAddLearnedItem: (item: LearnedMaterialItem) => void;
   onRemoveLearnedItem: (id: string) => void;
   onClearLearnedItems: () => void;
@@ -163,6 +166,7 @@ export function SimulatorView({
   learnedItems,
   learnedContext,
   businessProfile,
+  onOpenBusinessProfile,
   onAddLearnedItem,
   onRemoveLearnedItem,
   onClearLearnedItems,
@@ -440,13 +444,26 @@ export function SimulatorView({
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Левая тактическая панель */}
       <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-5">
-        <div>
-          <h1 className="text-lg font-bold text-slate-900">
-            Тренажер «Дожми без дожима»
-          </h1>
-          <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-            Живой спарринг в {channelName} ({crm === 'bitrix24' ? 'Битрикс24' : 'amoCRM'}) на кейсах СПИН, К. Восса, Д. Кэмпа и ваших скриптах.
-          </p>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h1 className="text-lg font-bold text-slate-900">
+              Тренажер «Дожми без дожима»
+            </h1>
+            <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+              Живой спарринг в {channelName} ({crm === 'bitrix24' ? 'Битрикс24' : 'amoCRM'}) на кейсах СПИН, К. Восса, Д. Кэмпа и ваших скриптах.
+            </p>
+          </div>
+          {onOpenBusinessProfile ? (
+            <button
+              type="button"
+              onClick={onOpenBusinessProfile}
+              title="Настроить паспорт бизнеса и лимит скидки"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Briefcase className="w-3.5 h-3.5 text-blue-700" />
+              {businessProfile ? countFilledBusinessBlocks(businessProfile) : 0}/5
+            </button>
+          ) : null}
         </div>
 
         {/* Игровая панель: Пульс доверия + Ранг + Комбо */}

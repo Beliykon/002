@@ -302,8 +302,54 @@ export function runLocalAnalyze(req: AnalyzeRequest): AnalysisResult {
     ),
   };
 
+  const mlnMatch = text.match(/(\d+(?:[.,]\d+)?)\s*млн/i);
+  const tysMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(?:тыс(?:\.|яч)?|к\b)/i);
+  const rawRubMatch = text.match(/(\d[\d\s]{3,9})\s*(?:₽|руб)/i);
+  let extractedDealBudgetRub: number | undefined;
+  if (mlnMatch?.[1]) {
+    extractedDealBudgetRub = Math.round(Number(mlnMatch[1].replace(',', '.')) * 1_000_000);
+  } else if (rawRubMatch?.[1]) {
+    const parsedNum = Number(rawRubMatch[1].replace(/\s+/g, ''));
+    if (Number.isFinite(parsedNum) && parsedNum >= 1000) extractedDealBudgetRub = parsedNum;
+  } else if (tysMatch?.[1]) {
+    extractedDealBudgetRub = Math.round(Number(tysMatch[1].replace(',', '.')) * 1000);
+  }
+
+  let managerMistakeQuote: string | undefined;
+  if (stopMatches.length > 0) {
+    managerMistakeQuote = `Использована стоп-фраза ${stopMatches[0].phrase}`;
+  } else {
+    const barePriceLine = text
+      .split(/\r?\n/)
+      .find((line) => /^(?:менеджер|продавец|вы|я)\s*[:\-]/i.test(line.trim()) && /\d/.test(line));
+    if (barePriceLine) {
+      managerMistakeQuote = truncateAtWord(barePriceLine.trim(), 95);
+    }
+  }
+
+  const recommendedScenarioId =
+    req.silenceBucket === 'Более недели' || stopMatches.length > 0
+      ? 'eco_close'
+      : hasThink || !hasCompetitor
+        ? 'tension_release'
+        : 'expert_value';
+  const recommendedReason =
+    recommendedScenarioId === 'eco_close'
+      ? 'При долгой паузе лучше всего возвращает мягкое снятие вопроса без давления.'
+      : recommendedScenarioId === 'tension_release'
+        ? 'Клиент в сомнениях — безопасный первый шаг снимет барьер быстрее прайса.'
+        : 'Против цены конкурента сработает отстройка через скрытые риски и кейс.';
+
   return {
-    diagnosis: { verdict, chanceLevel, chanceNote },
+    diagnosis: {
+      verdict,
+      chanceLevel,
+      chanceNote,
+      recommendedScenarioId,
+      recommendedReason,
+      managerMistakeQuote,
+      extractedDealBudgetRub,
+    },
     clientProfile,
     channelSwitchPlan,
     scenarios: [
@@ -336,8 +382,17 @@ export function runLocalAnalyze(req: AnalyzeRequest): AnalysisResult {
 
 export function runLocalObjection(req: ObjectionReplyRequest): { reply: string; rationale: string } {
   const name = extractClientName(req.chatText);
-  const rawAdvantage = req.companyAdvantage?.trim() || req.learnedContext?.winningPhrases?.[0]?.trim() || '';
-  const advantage = stripLabelPrefix(rawAdvantage).replace(/[.!?]+$/, '').trim();
+  const bp = req.businessProfile;
+  const rawAdvantage =
+    req.companyAdvantage?.trim() ||
+    bp?.competitorAdvantages?.trim() ||
+    bp?.casesWithNumbers?.trim() ||
+    req.learnedContext?.winningPhrases?.[0]?.trim() ||
+    '';
+  const advantage = truncateAtWord(stripLabelPrefix(rawAdvantage).replace(/[.!?]+$/, '').trim(), 95);
+  const barter = bp?.barterBonuses?.trim()
+    ? truncateAtWord(stripLabelPrefix(bp.barterBonuses.trim()).replace(/[.!?]+$/, ''), 85)
+    : '';
   const isB2b = req.segment === 'b2b';
 
   switch (req.objection) {
@@ -346,10 +401,10 @@ export function runLocalObjection(req: ObjectionReplyRequest): { reply: string; 
         reply: withName(
           name,
           isB2b
-            ? `согласен, сумма ощутимая, поэтому не предлагаю сразу идти в полный объём.${advantage ? ` Можно опираться на наш главный принцип: ${advantage.charAt(0).toLowerCase()}${advantage.slice(1)}.` : ''} Какой потолок по бюджету на первый этап был бы комфортным, чтобы я пересобрал смету без потери результата?`
-            : `понимаю, бюджет важен.${advantage ? ` У нас как раз есть вариант: ${advantage.charAt(0).toLowerCase()}${advantage.slice(1)}.` : ''} Если разбить задачу на базовый минимум без допов, уложимся заметно мягче — прислать такой расчёт?`
+            ? `согласен, сумма ощутимая, поэтому не предлагаю сразу идти в полный объём.${advantage ? ` Можно опираться на наш главный принцип: ${advantage.charAt(0).toLowerCase()}${advantage.slice(1)}.` : ''}${barter ? ` Вместо скидки можем включить: ${barter.charAt(0).toLowerCase()}${barter.slice(1)}.` : ''} Какой потолок по бюджету на первый этап был бы комфортным, чтобы я пересобрал смету без потери результата?`
+            : `понимаю, бюджет важен.${advantage ? ` У нас как раз есть вариант: ${advantage.charAt(0).toLowerCase()}${advantage.slice(1)}.` : ''}${barter ? ` Без потери качества можем добавить бонусом: ${barter.charAt(0).toLowerCase()}${barter.slice(1)}.` : ''} Если разбить задачу на базовый минимум без допов, уложимся заметно мягче — прислать такой расчёт?`
         ),
-        rationale: 'Не спорим с ценой, убираем давление и переводим разговор в удобный первый шаг или бюджетную рамку.',
+        rationale: 'Не спорим с ценой, убираем давление и переводим разговор в удобный первый шаг, неденежный бонус или бюджетную рамку.',
       };
     case 'think':
       return {
@@ -383,6 +438,7 @@ export function runLocalCheckDraft(req: DraftCheckRequest): DraftCheckResult {
   const lower = draft.toLowerCase();
   const stopMatches = detectStopPhrases(draft);
   const issues: string[] = [];
+  const bp = req.businessProfile;
 
   for (const rule of stopMatches) {
     issues.push(`Стоп-фраза ${rule.phrase}: ${rule.whyItFails}`);
@@ -402,6 +458,26 @@ export function runLocalCheckDraft(req: DraftCheckRequest): DraftCheckResult {
   if (/(срочно|только сегодня|остались вопросы|жду ответ|когда оплат)/i.test(lower)) {
     issues.push('Ощущается давление и дожим — в 2027 году это сразу отправляет диалог в игнор.');
   }
+  if (bp?.maxDiscountPercent !== undefined) {
+    const discountMatch = lower.match(/скидк\w*\s*(\d+)\s*%/);
+    const offered = discountMatch?.[1] ? Number(discountMatch[1]) : 0;
+    if (offered > bp.maxDiscountPercent) {
+      issues.push(
+        `Скидка ${offered}% превышает лимит компании (${bp.maxDiscountPercent}%). Замените её на бонус: ${bp.barterBonuses || 'поэтапную оплату или сервис'}.`
+      );
+    }
+  }
+  if (bp?.nicheTermsAndBans?.trim()) {
+    const bannedTokens = bp.nicheTermsAndBans
+      .split(/[,;\n]+/)
+      .map((s) => s.replace(/^(?:нельзя|запрещено|без|стоп)\s+/i, '').replace(/[«»"]/g, '').trim().toLowerCase())
+      .filter((s) => s.length >= 4 && !/(нельзя|обеща|гарант|скидк)/i.test(s));
+    for (const token of bannedTokens.slice(0, 5)) {
+      if (lower.includes(token)) {
+        issues.push(`Нарушение стандарта компании из паспорта бизнеса («${token}»).`);
+      }
+    }
+  }
   for (const anti of req.learnedContext?.antiPatterns ?? []) {
     const cleanAnti = anti.replace(/[«»"]/g, '').trim().toLowerCase();
     if (cleanAnti.length >= 4 && lower.includes(cleanAnti)) {
@@ -417,8 +493,12 @@ export function runLocalCheckDraft(req: DraftCheckRequest): DraftCheckResult {
         : 'Низкий';
 
   const name = extractClientName(draft) || extractClientName(req.contextText ?? '');
-  const rawLearnedPhrase = req.learnedContext?.winningPhrases?.[0]?.trim() ?? '';
-  const learnedPhrase = stripLabelPrefix(rawLearnedPhrase).replace(/[.!?]+$/, '');
+  const rawLearnedPhrase =
+    req.learnedContext?.winningPhrases?.[0]?.trim() ||
+    bp?.competitorAdvantages?.trim() ||
+    bp?.casesWithNumbers?.trim() ||
+    '';
+  const learnedPhrase = truncateAtWord(stripLabelPrefix(rawLearnedPhrase).replace(/[.!?]+$/, ''), 95);
   const topicMatch = (draft + ' ' + (req.contextText ?? '')).match(
     /(смет[еуа]?|кп|расч[её]т\w*|ангар\w*|проект\w*|объект\w*|заявк\w*|договор\w*)/i
   );
@@ -520,17 +600,28 @@ export function runLocalShorten(req: ShortenRequest): ShortenResponse {
 export function runLocalBatchReanimate(
   req: BatchReanimateRequest
 ): { items: Array<{ id: string; message: string }> } {
-  const rawAdvantage = req.companyAdvantage?.trim() || req.learnedContext?.winningPhrases?.[0]?.trim() || '';
+  const bp = req.businessProfile;
+  const rawAdvantage =
+    req.companyAdvantage?.trim() ||
+    bp?.competitorAdvantages?.trim() ||
+    bp?.casesWithNumbers?.trim() ||
+    req.learnedContext?.winningPhrases?.[0]?.trim() ||
+    '';
   const cleanAdv = truncateAtWord(
     stripLabelPrefix(rawAdvantage).replace(/[.!?]+$/, '').trim(),
     72
   );
+  const barter = bp?.barterBonuses?.trim()
+    ? truncateAtWord(stripLabelPrefix(bp.barterBonuses.trim()).replace(/[.!?]+$/, ''), 60)
+    : '';
   const items = req.leads.slice(0, 25).map((lead) => {
     const greetingName = extractLeadGreetingName(lead.name);
     const isLongSilence = lead.daysSilent > 7;
     const advBit = cleanAdv
       ? ` Опора: ${cleanAdv.charAt(0).toLowerCase()}${cleanAdv.slice(1)}.`
-      : '';
+      : barter
+        ? ` Можем включить: ${barter.charAt(0).toLowerCase()}${barter.slice(1)}.`
+        : '';
 
     if (isLongSilence) {
       return {
@@ -579,11 +670,15 @@ export function runLocalSimulateTurn(req: SimulatorTurnRequest): SimulatorTurnRe
   const lower = msg.toLowerCase();
   const stopMatches = detectStopPhrases(msg);
 
+  const bp = req.businessProfile;
   const learnedTokens = Array.from(
     new Set(
       [
         ...(req.learnedContext?.winningPhrases ?? []),
         ...(req.learnedContext?.keyFacts ?? []),
+        bp?.competitorAdvantages ?? '',
+        bp?.casesWithNumbers ?? '',
+        bp?.barterBonuses ?? '',
         scenario.backstoryFacts,
       ]
         .join(' ')
@@ -594,7 +689,9 @@ export function runLocalSimulateTurn(req: SimulatorTurnRequest): SimulatorTurnRe
   );
   const learnedTokenHits = learnedTokens.filter((token) => lower.includes(token)).length;
   const usedLearnedRule =
-    (req.learnedContext?.winningPhrases?.length ?? 0) > 0 && learnedTokenHits >= 2;
+    ((req.learnedContext?.winningPhrases?.length ?? 0) > 0 ||
+      Boolean(bp?.competitorAdvantages?.trim() || bp?.casesWithNumbers?.trim() || bp?.barterBonuses?.trim())) &&
+    learnedTokenHits >= 2;
   const hitLearnedAntiPattern = (req.learnedContext?.antiPatterns ?? []).find((anti) => {
     const clean = anti.replace(/[«»"]/g, '').trim().toLowerCase();
     return clean.length >= 4 && lower.includes(clean);
@@ -602,7 +699,7 @@ export function runLocalSimulateTurn(req: SimulatorTurnRequest): SimulatorTurnRe
 
   const matchedKnowledge: string[] = [];
   if (usedLearnedRule) {
-    matchedKnowledge.push('Применён рабочий аргумент/оффер из вашей базы знаний');
+    matchedKnowledge.push('Применён рабочий аргумент/оффер из вашего паспорта бизнеса или базы знаний');
   }
   if (hitLearnedAntiPattern) {
     matchedKnowledge.push(`Нарушен запрет из базы: «${hitLearnedAntiPattern}»`);
@@ -1498,13 +1595,25 @@ export function runLocalMarginDefend(req: MarginDefendRequest): MarginDefendResp
 
   const targetBudget = Math.max(1000, dealAmount - discountLossRub).toLocaleString('ru-RU');
   const lossFormatted = discountLossRub.toLocaleString('ru-RU');
-  const adv = req.companyAdvantage?.trim();
+  const bp = req.businessProfile;
+  const adv =
+    req.companyAdvantage?.trim() ||
+    bp?.competitorAdvantages?.trim() ||
+    bp?.casesWithNumbers?.trim() ||
+    '';
+  const barter = bp?.barterBonuses?.trim()
+    ? truncateAtWord(stripLabelPrefix(bp.barterBonuses.trim()).replace(/[.!?]+$/, ''), 85)
+    : '';
+  const maxLimitNote =
+    bp?.maxDiscountPercent !== undefined
+      ? ` Лимит компании: не более ${bp.maxDiscountPercent}%.`
+      : '';
   const clientName = extractClientName(req.clientObjection);
 
   const ropSummary =
     profitBurnPercent >= 40
-      ? `Критично: скидка ${requestedDiscount}% (${lossFormatted} ₽) сжигает ${profitBurnPercent}% чистой прибыли. Переведите разговор в обмен ценностью или урезание объёма.`
-      : `Скидка ${requestedDiscount}% забирает ${profitBurnPercent}% прибыли по сделке (${lossFormatted} ₽). Удержите цену через поэтапную оплату или допсервис.`;
+      ? `Критично: скидка ${requestedDiscount}% (${lossFormatted} ₽) сжигает ${profitBurnPercent}% чистой прибыли.${maxLimitNote} Переведите разговор в обмен ценностью или урезание объёма.`
+      : `Скидка ${requestedDiscount}% забирает ${profitBurnPercent}% прибыли по сделке (${lossFormatted} ₽).${maxLimitNote} Удержите цену через поэтапную оплату или бонус без потери маржи.`;
 
   return {
     discountLossRub,
@@ -1529,12 +1638,14 @@ export function runLocalMarginDefend(req: MarginDefendRequest): MarginDefendResp
       {
         id: 'value_swap',
         title: 'Неденежный обмен вместо скидки',
-        subtitle: 'Цена остаётся прежней, клиент получает выгоду деньгами/условиями',
+        subtitle: 'Цена остаётся прежней, клиент получает выгоду условиями или бонусом',
         message: withName(
           clientName,
-          req.segment === 'b2b'
-            ? `прямую скидку ${requestedDiscount}% дать не можем — экономика проекта фиксированная. Зато можем разбить оплату на 2–3 этапа без переплаты или зафиксировать цену до конца квартала. Какой вариант удобнее?`
-            : `скидку в деньгах сейчас не дадим, но можем зафиксировать цену и включить расширенный сервис/доставку без доплаты — это экономит сопоставимую сумму. Оформим так?`
+          barter
+            ? `прямую скидку ${requestedDiscount}% дать не можем — экономика фиксированная. Зато вместо дисконта включим: ${barter.charAt(0).toLowerCase()}${barter.slice(1)}. Какой вариант удобнее?`
+            : req.segment === 'b2b'
+              ? `прямую скидку ${requestedDiscount}% дать не можем — экономика проекта фиксированная. Зато можем разбить оплату на 2–3 этапа без переплаты или зафиксировать цену до конца квартала. Какой вариант удобнее?`
+              : `скидку в деньгах сейчас не дадим, но можем зафиксировать цену и включить расширенный сервис/доставку без доплаты — это экономит сопоставимую сумму. Оформим так?`
         ),
       },
       {
@@ -1554,7 +1665,15 @@ export function runLocalCascade(req: CascadeRequest): CascadeResponse {
   const text = req.chatOrContext.trim();
   const clientName = extractClientName(text);
   const stopMatches = detectStopPhrases(text);
-  const adv = req.companyAdvantage?.trim();
+  const bp = req.businessProfile;
+  const adv =
+    req.companyAdvantage?.trim() ||
+    bp?.competitorAdvantages?.trim() ||
+    bp?.casesWithNumbers?.trim() ||
+    '';
+  const barter = bp?.barterBonuses?.trim()
+    ? truncateAtWord(stripLabelPrefix(bp.barterBonuses.trim()).replace(/[.!?]+$/, ''), 70)
+    : '';
   const primaryLabel = channelName(req.primaryChannel);
   const bridgeTarget =
     req.primaryChannel === 'wazzup'
@@ -1590,7 +1709,9 @@ export function runLocalCascade(req: CascadeRequest): CascadeResponse {
           clientName,
           adv
             ? `вернулся не с дожимом — подготовили 2 коротких расчёта с учётом «${truncateAtWord(stripLabelPrefix(adv), 65)}». Прислать сюда скрин в 2 цифры для ориентира?`
-            : `без спешки: собрал по вашей задаче 2 варианта решения — базовый и с запасом. Какой расклад прислать для ориентира: 1 или 2?`
+            : barter
+              ? `без спешки: собрал 2 варианта по задаче, плюс можем включить ${barter.charAt(0).toLowerCase()}${barter.slice(1)}. Какой расклад прислать: 1 или 2?`
+              : `без спешки: собрал по вашей задаче 2 варианта решения — базовый и с запасом. Какой расклад прислать для ориентира: 1 или 2?`
         ),
       },
       {

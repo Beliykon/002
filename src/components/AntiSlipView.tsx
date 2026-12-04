@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   BadgePercent,
+  Briefcase,
   Check,
   CheckCircle2,
   Copy,
@@ -10,6 +11,7 @@ import {
   Minimize2,
   ShieldCheck,
 } from 'lucide-react';
+import { countFilledBusinessBlocks } from '../data/businessPresets';
 import { DEMO_BAD_DRAFTS, STOP_PHRASES } from '../data/presets';
 import { postApi } from '../utils/api';
 import type {
@@ -37,6 +39,7 @@ interface AntiSlipViewProps {
   companyAdvantage?: string;
   learnedContext?: LearnedKnowledgeSummary;
   businessProfile?: BusinessProfile;
+  onOpenBusinessProfile?: () => void;
   initialMode?: AntiSlipMode;
   initialMarginObjection?: string;
   initialDealAmount?: number;
@@ -51,6 +54,7 @@ export function AntiSlipView({
   companyAdvantage,
   learnedContext,
   businessProfile,
+  onOpenBusinessProfile,
   initialMode,
   initialMarginObjection,
   initialDealAmount,
@@ -589,13 +593,26 @@ export function AntiSlipView({
       {mode === 'margin' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <section className="lg:col-span-5 bg-white border border-slate-200 rounded-xl shadow-2xs p-5 sm:p-6 space-y-5">
-            <div>
-              <h1 className="text-lg font-bold text-slate-900">
-                Защитник маржи (анти-скидка)
-              </h1>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Показывает цену скидки в чистой прибыли и даёт 3 ответа без падения в цене
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h1 className="text-lg font-bold text-slate-900">
+                  Защитник маржи (анти-скидка)
+                </h1>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Показывает цену скидки в чистой прибыли и даёт 3 ответа без падения в цене
+                </p>
+              </div>
+              {onOpenBusinessProfile ? (
+                <button
+                  type="button"
+                  onClick={onOpenBusinessProfile}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Briefcase className="w-3.5 h-3.5 text-blue-700" />
+                  Паспорт и бартер (
+                  {businessProfile ? countFilledBusinessBlocks(businessProfile) : 0}/5)
+                </button>
+              ) : null}
             </div>
 
             <div className="grid grid-cols-3 gap-2.5">

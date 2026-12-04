@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Briefcase, Check, RotateCcw, Sparkles, X } from 'lucide-react';
+import { Briefcase, Check, RotateCcw, Share2, Sparkles, X } from 'lucide-react';
 import {
   BUSINESS_PRESETS,
   countFilledBusinessBlocks,
@@ -10,20 +10,48 @@ import type { BusinessProfile } from '../types/reanimator';
 interface BusinessProfileModalProps {
   isOpen: boolean;
   profile: BusinessProfile;
+  averageCheck: number;
   onSave: (next: BusinessProfile) => void;
   onClose: () => void;
+}
+
+function encodeProfileShareHash(profile: BusinessProfile, averageCheck: number): string {
+  const payload = JSON.stringify({ p: profile, c: averageCheck });
+  const bytes = new TextEncoder().encode(payload);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const base64 = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `#bp=${base64}`;
 }
 
 export function BusinessProfileModal({
   isOpen,
   profile,
+  averageCheck,
   onSave,
   onClose,
 }: BusinessProfileModalProps) {
   const [draft, setDraft] = useState<BusinessProfile>(profile);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   if (!isOpen) return null;
+
+  const handleCopyPartnerLink = async () => {
+    onSave(draft);
+    const hash = encodeProfileShareHash(draft, averageCheck);
+    const url = `${window.location.origin}${window.location.pathname}${hash}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      // Fallback: update location hash directly so user can copy from bar
+      window.location.hash = hash;
+    }
+  };
 
   const filledCount = countFilledBusinessBlocks(draft);
 
@@ -201,22 +229,46 @@ export function BusinessProfileModal({
           </div>
         </div>
 
-        <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3">
+        <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-sm font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+            onClick={() => void handleCopyPartnerLink()}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+              copiedLink
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+            }`}
           >
-            Отмена
+            {copiedLink ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-700" />
+                Ссылка с паспортом скопирована!
+              </>
+            ) : (
+              <>
+                <Share2 className="w-3.5 h-3.5 text-blue-700" />
+                Ссылка для партнёра (с этим паспортом)
+              </>
+            )}
           </button>
-          <button
-            type="button"
-            onClick={handleSubmit}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors cursor-pointer"
-          >
-            <Check className="w-4 h-4" />
-            {savedNotice ? 'Сохранено!' : 'Применить для всех модулей'}
-          </button>
+
+          <div className="flex items-center gap-3 ml-auto">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 py-2 text-sm font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              onClick={handleSubmit}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors cursor-pointer"
+            >
+              <Check className="w-4 h-4" />
+              {savedNotice ? 'Сохранено!' : 'Применить для всех модулей'}
+            </button>
+          </div>
         </div>
       </div>
     </div>

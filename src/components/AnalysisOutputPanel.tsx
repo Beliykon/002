@@ -10,15 +10,18 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  ExternalLink,
   Layers,
   Loader2,
   Minimize2,
   RefreshCw,
   ShieldAlert,
+  Sparkles,
   Swords,
   TrendingUp,
   UserCheck,
 } from 'lucide-react';
+import { detectStopPhrases } from '../data/presets';
 import { postApi } from '../utils/api';
 import type {
   AnalysisResult,
@@ -55,7 +58,7 @@ interface AnalysisOutputPanelProps {
   onRetry: () => void;
   onInsertDemoChat: () => void;
   onRunDemoNow?: () => void;
-  onSendToMarginDefender?: (chatText: string) => void;
+  onSendToMarginDefender?: (chatText: string, extractedDealBudgetRub?: number) => void;
   onPracticeInSimulator?: (chatText: string) => void;
   onUpdateScenarioMessage: (scenarioId: ScenarioId, message: string) => void;
 }
@@ -110,7 +113,7 @@ export function AnalysisOutputPanel({
 }: AnalysisOutputPanelProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [shorteningId, setShorteningId] = useState<ScenarioId | null>(null);
-  const [showFollowUp, setShowFollowUp] = useState(false);
+  const [planBTab, setPlanBTab] = useState<'objection' | 'channel' | 'cascade'>('objection');
 
   const [activeObjection, setActiveObjection] = useState<ObjectionType | null>(null);
   const [objectionReply, setObjectionReply] = useState<{
@@ -124,7 +127,7 @@ export function AnalysisOutputPanel({
   const [cascadeError, setCascadeError] = useState<string | null>(null);
 
   useEffect(() => {
-    setShowFollowUp(false);
+    setPlanBTab('objection');
     setActiveObjection(null);
     setObjectionReply(null);
     setObjectionError(null);
@@ -392,6 +395,23 @@ export function AnalysisOutputPanel({
           {result.diagnosis.verdict}
         </p>
 
+        {(result.diagnosis.managerMistakeQuote || result.diagnosis.extractedDealBudgetRub) ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {result.diagnosis.managerMistakeQuote ? (
+              <div className="px-2.5 py-1 rounded-md bg-amber-50 border border-amber-200 text-amber-950">
+                <span className="font-semibold">Точка слива: </span>
+                {result.diagnosis.managerMistakeQuote}
+              </div>
+            ) : null}
+            {result.diagnosis.extractedDealBudgetRub ? (
+              <div className="px-2.5 py-1 rounded-md bg-blue-50 border border-blue-200 text-blue-900 font-semibold font-mono tabular-nums">
+                Чек в чате ≈{' '}
+                {new Intl.NumberFormat('ru-RU').format(result.diagnosis.extractedDealBudgetRub)} ₽
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {result.clientProfile ? (
           <div className="pt-2.5 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
             <div className="bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
@@ -448,11 +468,13 @@ export function AnalysisOutputPanel({
         {result.scenarios.map((scenario) => {
           const isCopied = copiedId === scenario.id;
           const isLeader = conversionLeader && conversionLeader.scenarioId === scenario.id;
+          const isAiRecommended = result.diagnosis.recommendedScenarioId === scenario.id;
+          const highlighted = isLeader || isAiRecommended;
           return (
             <div
               key={scenario.id}
               className={`bg-white border rounded-xl p-5 shadow-2xs space-y-3 ${
-                isLeader ? 'border-emerald-300 ring-1 ring-emerald-500/20' : 'border-slate-200'
+                highlighted ? 'border-emerald-300 ring-1 ring-emerald-500/20' : 'border-slate-200'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -465,6 +487,14 @@ export function AnalysisOutputPanel({
                   {isLeader ? (
                     <span className="text-[11px] font-bold text-emerald-700 tabular-nums">
                       · Топ-конверсия ({conversionLeader.ratePct}% из спасённых)
+                    </span>
+                  ) : isAiRecommended ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-700">
+                      · <Sparkles className="w-3 h-3" />
+                      Рекомендует ИИ
+                      {result.diagnosis.recommendedReason
+                        ? ` (${result.diagnosis.recommendedReason})`
+                        : ''}
                     </span>
                   ) : null}
                 </div>
@@ -484,6 +514,28 @@ export function AnalysisOutputPanel({
                     )}
                     Короче
                   </button>
+
+                  <a
+                    href={`https://t.me/share/url?url=&text=${encodeURIComponent(scenario.message)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Открыть в Telegram"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    TG
+                  </a>
+
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(scenario.message)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Открыть в WhatsApp"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    WA
+                  </a>
 
                   <button
                     type="button"
@@ -516,250 +568,320 @@ export function AnalysisOutputPanel({
                 rows={2}
                 className="w-full p-3 text-sm leading-relaxed text-slate-900 bg-slate-50/70 border border-slate-200 rounded-lg resize-y focus:outline-none focus:ring-2 focus:ring-blue-700 focus:bg-white transition-colors"
               />
+
+              {(() => {
+                const msgLen = scenario.message.trim().length;
+                const stopHits = detectStopPhrases(scenario.message);
+                const discMatch = scenario.message.toLowerCase().match(/скидк\w*\s*(\d+)\s*%/);
+                const overLimit =
+                  businessProfile?.maxDiscountPercent !== undefined &&
+                  discMatch?.[1] &&
+                  Number(discMatch[1]) > businessProfile.maxDiscountPercent
+                    ? Number(discMatch[1])
+                    : null;
+
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span
+                      className={`font-mono tabular-nums ${
+                        msgLen > 200 ? 'text-amber-700 font-semibold' : 'text-slate-400'
+                      }`}
+                    >
+                      {msgLen} симв. ·{' '}
+                      {msgLen > 200
+                        ? 'длинновато для экрана телефона — нажмите «Короче»'
+                        : 'оптимально для мессенджера'}
+                    </span>
+
+                    {stopHits.length > 0 || overLimit !== null ? (
+                      <span className="text-red-700 font-semibold">
+                        {stopHits.length > 0
+                          ? `Стоп-слово в тексте: ${stopHits[0].phrase}`
+                          : `Скидка ${overLimit}% выше лимита компании (${businessProfile?.maxDiscountPercent}%)`}
+                      </span>
+                    ) : null}
+                  </div>
+                );
+              })()}
             </div>
           );
         })}
       </div>
 
-      {/* 3. Второе касание через 4 дня */}
-      {result.followUpMessage ? (
-        <div className="bg-white border border-slate-200 rounded-xl shadow-2xs">
-          <button
-            type="button"
-            onClick={() => setShowFollowUp((v) => !v)}
-            className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
-          >
-            <span>Если снова промолчал — второе касание через 4 дня</span>
-            {showFollowUp ? (
-              <ChevronUp className="w-4 h-4 text-slate-400" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-slate-400" />
-            )}
-          </button>
-
-          {showFollowUp ? (
-            <div className="px-5 pb-4 pt-1 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              <p className="text-sm text-slate-800 flex-1 min-w-[220px] leading-relaxed">
-                {result.followUpMessage}
-              </p>
-              <button
-                type="button"
-                onClick={() => handleCopy('followup', result.followUpMessage)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  copiedId === 'followup'
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-900 text-white hover:bg-slate-800'
-                }`}
-              >
-                {copiedId === 'followup' ? (
-                  <>
-                    <Check className="w-3.5 h-3.5" />
-                    Скопировано!
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Скопировать
-                  </>
-                )}
-              </button>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* 3б. Умное окно отправки и переключение канала */}
-      {result.channelSwitchPlan ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:px-5 shadow-2xs space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="inline-flex items-center gap-1.5 font-bold text-slate-900">
-              <Clock className="w-3.5 h-3.5 text-blue-700" />
-              Окно отправки и резервный канал (если молчит 48ч)
-            </div>
-            <span className="text-slate-600 font-medium">
-              {result.channelSwitchPlan.bestTimeWindow} · → {result.channelSwitchPlan.altChannel}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100">
-            <p className="text-xs sm:text-sm text-slate-800 flex-1 min-w-[220px] leading-relaxed">
-              {result.channelSwitchPlan.fallbackMessage}
-            </p>
+      {/* 3. Единый компактный блок «План Б»: Возражение / Смена канала / Каскад */}
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
+        <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-bold text-slate-800">
+            План Б (если клиент возражает или молчит)
+          </span>
+          <div className="flex items-center gap-1 bg-slate-200/70 p-0.5 rounded-lg">
             <button
               type="button"
-              onClick={() => handleCopy('channel_switch', result.channelSwitchPlan!.fallbackMessage)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                copiedId === 'channel_switch'
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-slate-900 text-white hover:bg-slate-800'
+              onClick={() => setPlanBTab('objection')}
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                planBTab === 'objection'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {copiedId === 'channel_switch' ? (
-                <>
-                  <Check className="w-3.5 h-3.5" />
-                  Скопировано!
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  В другой канал
-                </>
-              )}
+              Возражение
+            </button>
+            <button
+              type="button"
+              onClick={() => setPlanBTab('channel')}
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                planBTab === 'channel'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Окно и другой канал
+            </button>
+            <button
+              type="button"
+              onClick={() => setPlanBTab('cascade')}
+              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                planBTab === 'cascade'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Каскад 1→4→10
             </button>
           </div>
         </div>
-      ) : null}
 
-      {/* 4. Реакция на возражение в 1 клик */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-bold text-slate-900">
-            Если клиент ответил возражением:
-          </span>
-          <div className="flex flex-wrap gap-1.5">
-            {OBJECTION_BUTTONS.map((btn) => (
-              <button
-                key={btn.id}
-                type="button"
-                disabled={isObjectionLoading}
-                onClick={() => void handleObjectionClick(btn.id)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
-                  activeObjection === btn.id
-                    ? 'bg-blue-700 text-white border-blue-700'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                {btn.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {isObjectionLoading ? (
-          <div className="flex items-center gap-2 text-xs text-slate-500 pt-1">
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            Подбираю спокойный ответ без давления...
-          </div>
-        ) : null}
-
-        {objectionError ? (
-          <p className="text-xs text-red-700 pt-1">{objectionError}</p>
-        ) : null}
-
-        {!isObjectionLoading && objectionReply ? (
-          <div className="pt-2 border-t border-slate-100 space-y-2">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <p className="text-sm text-slate-900 leading-relaxed flex-1 min-w-[220px]">
-                {objectionReply.reply}
-              </p>
-              <button
-                type="button"
-                onClick={() => handleCopy('objection-reply', objectionReply.reply)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  copiedId === 'objection-reply'
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-900 text-white hover:bg-slate-800'
-                }`}
-              >
-                {copiedId === 'objection-reply' ? (
-                  <>
-                    <Check className="w-3.5 h-3.5" />
-                    Скопировано!
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Скопировать
-                  </>
-                )}
-              </button>
-            </div>
-            {objectionReply.rationale ? (
-              <p className="text-xs text-slate-500">{objectionReply.rationale}</p>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-
-      {/* 5. Каскад 3 касаний (День 1 -> 4 -> 10) + защита от бана */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-2xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-xs font-bold text-slate-900">
-              Если клиент снова не ответит — 3-шаговый каскад без блокировок
-            </div>
-            <div className="text-[11px] text-slate-500 mt-0.5">
-              День 1 (польза) → День 4 (мост в Telegram/MAX или голосовое) → День 10 (закрытие по Воссу)
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={isCascadeLoading}
-            onClick={() => void handleBuildInlineCascade()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
-          >
-            {isCascadeLoading ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Собираю серию...
-              </>
-            ) : (
-              <>
-                <Layers className="w-3.5 h-3.5" />
-                {cascadeResult ? 'Обновить каскад' : 'Собрать каскад 1 → 4 → 10 день'}
-              </>
-            )}
-          </button>
-        </div>
-
-        {cascadeError ? <p className="text-xs text-red-700">{cascadeError}</p> : null}
-
-        {cascadeResult ? (
-          <div className="space-y-3 pt-2 border-t border-slate-100">
-            <div className="text-xs text-emerald-900 bg-emerald-50/70 border border-emerald-200 rounded-lg px-3 py-2">
-              <span className="font-bold">Анти-спам: {cascadeResult.antiSpamStatus}. </span>
-              {cascadeResult.channelBridgeTip}
-            </div>
-            <div className="space-y-2.5">
-              {cascadeResult.steps.map((step, idx) => (
-                <div
-                  key={idx}
-                  className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-start justify-between gap-3"
-                >
-                  <div className="flex-1 min-w-[220px] space-y-1">
-                    <div className="text-[11px] font-bold text-blue-700">
-                      {step.dayLabel} · {step.channelLabel}
-                    </div>
-                    <p className="text-sm text-slate-900 leading-relaxed">{step.message}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(`inline_casc_${idx}`, step.message)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md shrink-0 cursor-pointer ${
-                      copiedId === `inline_casc_${idx}`
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-slate-900 text-white hover:bg-slate-800'
-                    }`}
-                  >
-                    {copiedId === `inline_casc_${idx}` ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        Скопировано!
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Копировать
-                      </>
-                    )}
-                  </button>
+        <div className="p-4 sm:p-5">
+          {planBTab === 'objection' ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-600">
+                  Ответ на возражение в 1 клик:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {OBJECTION_BUTTONS.map((btn) => (
+                    <button
+                      key={btn.id}
+                      type="button"
+                      disabled={isObjectionLoading}
+                      onClick={() => void handleObjectionClick(btn.id)}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                        activeObjection === btn.id
+                          ? 'bg-blue-700 text-white border-blue-700'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {btn.label}
+                    </button>
+                  ))}
                 </div>
-              ))}
+              </div>
+
+              {isObjectionLoading ? (
+                <div className="flex items-center gap-2 text-xs text-slate-500 pt-1">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Подбираю спокойный ответ без давления...
+                </div>
+              ) : null}
+
+              {objectionError ? <p className="text-xs text-red-700 pt-1">{objectionError}</p> : null}
+
+              {!isObjectionLoading && objectionReply ? (
+                <div className="pt-2 border-t border-slate-100 space-y-2">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <p className="text-sm text-slate-900 leading-relaxed flex-1 min-w-[220px]">
+                      {objectionReply.reply}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('objection-reply', objectionReply.reply)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        copiedId === 'objection-reply'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-900 text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      {copiedId === 'objection-reply' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          Скопировано!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Скопировать
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  {objectionReply.rationale ? (
+                    <p className="text-xs text-slate-500">{objectionReply.rationale}</p>
+                  ) : null}
+                </div>
+              ) : !isObjectionLoading ? (
+                <p className="text-xs text-slate-500">
+                  Нажмите на возражение выше, если клиент ответил «Дорого» или «Подумаю» — получите точный ответ без торга.
+                </p>
+              ) : null}
             </div>
-          </div>
-        ) : null}
+          ) : null}
+
+          {planBTab === 'channel' ? (
+            <div className="space-y-4">
+              {result.channelSwitchPlan ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
+                      <Clock className="w-3.5 h-3.5 text-blue-700" />
+                      Если молчит 48ч → {result.channelSwitchPlan.altChannel}
+                    </span>
+                    <span className="text-slate-600 font-medium">
+                      Окно: {result.channelSwitchPlan.bestTimeWindow}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    <p className="text-xs sm:text-sm text-slate-800 flex-1 min-w-[220px] leading-relaxed">
+                      {result.channelSwitchPlan.fallbackMessage}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopy('channel_switch', result.channelSwitchPlan!.fallbackMessage)
+                      }
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        copiedId === 'channel_switch'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-900 text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      {copiedId === 'channel_switch' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          Скопировано!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Скопировать
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {result.followUpMessage ? (
+                <div className="pt-3 border-t border-slate-100 space-y-2">
+                  <div className="text-xs font-bold text-slate-700">
+                    Контрольное касание через 4 дня (если снова тишина):
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    <p className="text-xs sm:text-sm text-slate-800 flex-1 min-w-[220px] leading-relaxed">
+                      {result.followUpMessage}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('followup', result.followUpMessage)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        copiedId === 'followup'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-900 text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      {copiedId === 'followup' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          Скопировано!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Скопировать
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {planBTab === 'cascade' ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-slate-600">
+                  Серия из 3 касаний (День 1 → 4 → 10) с защитой от спам-бана.
+                </div>
+                <button
+                  type="button"
+                  disabled={isCascadeLoading}
+                  onClick={() => void handleBuildInlineCascade()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  {isCascadeLoading ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Собираю серию...
+                    </>
+                  ) : (
+                    <>
+                      <Layers className="w-3.5 h-3.5" />
+                      {cascadeResult ? 'Обновить каскад' : 'Собрать каскад 1 → 4 → 10 день'}
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {cascadeError ? <p className="text-xs text-red-700">{cascadeError}</p> : null}
+
+              {cascadeResult ? (
+                <div className="space-y-2.5 pt-2 border-t border-slate-100">
+                  <div className="text-xs text-emerald-900 bg-emerald-50/70 border border-emerald-200 rounded-lg px-3 py-2">
+                    <span className="font-bold">Анти-спам: {cascadeResult.antiSpamStatus}. </span>
+                    {cascadeResult.channelBridgeTip}
+                  </div>
+                  {cascadeResult.steps.map((step, idx) => (
+                    <div
+                      key={idx}
+                      className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-start justify-between gap-3"
+                    >
+                      <div className="flex-1 min-w-[220px] space-y-1">
+                        <div className="text-[11px] font-bold text-blue-700">
+                          {step.dayLabel} · {step.channelLabel}
+                        </div>
+                        <p className="text-sm text-slate-900 leading-relaxed">{step.message}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(`inline_casc_${idx}`, step.message)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md shrink-0 cursor-pointer ${
+                          copiedId === `inline_casc_${idx}`
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-900 text-white hover:bg-slate-800'
+                        }`}
+                      >
+                        {copiedId === `inline_casc_${idx}` ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            Скопировано!
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            Копировать
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       </div>
 
-      {/* 6. Совет РОПа + бесшовные переходы */}
+      {/* 4. Совет РОПа + бесшовные переходы */}
       <div className="bg-slate-100/80 border border-slate-200 rounded-xl px-5 py-3.5 space-y-3">
         <div className="flex flex-wrap items-baseline gap-2 text-sm">
           <span className="font-bold text-slate-900 shrink-0">Совет РОПа:</span>
@@ -771,11 +893,15 @@ export function AnalysisOutputPanel({
             {onSendToMarginDefender ? (
               <button
                 type="button"
-                onClick={() => onSendToMarginDefender(chatText)}
+                onClick={() =>
+                  onSendToMarginDefender(chatText, result.diagnosis.extractedDealBudgetRub)
+                }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
               >
                 <BadgePercent className="w-3.5 h-3.5 text-amber-600" />
-                Защитить цену от скидки →
+                {result.diagnosis.extractedDealBudgetRub
+                  ? `Защитить маржу (${new Intl.NumberFormat('ru-RU').format(result.diagnosis.extractedDealBudgetRub)} ₽) →`
+                  : 'Защитить цену от скидки →'}
               </button>
             ) : null}
             {onPracticeInSimulator ? (

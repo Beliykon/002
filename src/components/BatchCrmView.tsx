@@ -36,6 +36,7 @@ interface BatchCrmViewProps {
   onSegmentChange: (segment: SalesSegment) => void;
   crm: CrmSystem;
   onCrmChange: (crm: CrmSystem) => void;
+  averageCheck: number;
   companyAdvantage: string;
   learnedContext?: LearnedKnowledgeSummary;
   businessProfile?: BusinessProfile;
@@ -137,6 +138,7 @@ export function BatchCrmView({
   onSegmentChange,
   crm,
   onCrmChange,
+  averageCheck,
   companyAdvantage,
   learnedContext,
   businessProfile,
@@ -144,6 +146,8 @@ export function BatchCrmView({
 }: BatchCrmViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [leads, setLeads] = useState<CrmLeadRow[]>([]);
+  const [silenceFilter, setSilenceFilter] = useState<'all' | 'fresh' | 'hot' | 'cold'>('all');
+  const [copiedAll, setCopiedAll] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isRadarLoading, setIsRadarLoading] = useState(false);
   const [shorteningId, setShorteningId] = useState<string | null>(null);
@@ -743,20 +747,119 @@ export function BatchCrmView({
           </div>
         </div>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                  <th className="py-3 px-4">Лид / Сделка</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Канал · Этап</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Тишина</th>
-                  <th className="py-3 px-4">Контекст</th>
-                  <th className="py-3 px-4 min-w-[340px]">Готовое сообщение (Wazzup / TG / MAX)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {leads.map((lead) => (
+        <div className="space-y-3">
+          {(() => {
+            const frozenTotal = leads.length * Math.max(0, averageCheck);
+            const forecastReturn = Math.round(frozenTotal * 0.2);
+            const filteredLeads = leads.filter((l) => {
+              if (silenceFilter === 'fresh') return l.daysSilent <= 3;
+              if (silenceFilter === 'hot') return l.daysSilent >= 4 && l.daysSilent <= 7;
+              if (silenceFilter === 'cold') return l.daysSilent >= 8;
+              return true;
+            });
+
+            const handleCopyAllGenerated = async () => {
+              const ready = filteredLeads.filter((l) => Boolean(l.generatedReply));
+              if (ready.length === 0) return;
+              const text = ready
+                .map((l) => `${l.name} (${l.channel}, ${l.daysSilent} дн.):\n${l.generatedReply}`)
+                .join('\n\n---\n\n');
+              try {
+                await navigator.clipboard.writeText(text);
+                setCopiedAll(true);
+                setTimeout(() => setCopiedAll(false), 2000);
+              } catch {
+                // Ignore clipboard error
+              }
+            };
+
+            return (
+              <>
+                <div className="bg-[#0F172A] text-white border border-slate-800 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-baseline gap-4 text-xs sm:text-sm">
+                    <span>
+                      Заморожено в списке:{' '}
+                      <strong className="font-mono text-white tabular-nums">
+                        {new Intl.NumberFormat('ru-RU').format(frozenTotal)} ₽
+                      </strong>
+                    </span>
+                    <span className="text-slate-400 hidden sm:inline">·</span>
+                    <span>
+                      Прогноз возврата (20%):{' '}
+                      <strong className="font-mono text-emerald-400 tabular-nums">
+                        +{new Intl.NumberFormat('ru-RU').format(forecastReturn)} ₽
+                      </strong>
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: `Все (${leads.length})` },
+                        {
+                          id: 'fresh',
+                          label: `Свежие 1–3д (${leads.filter((l) => l.daysSilent <= 3).length})`,
+                        },
+                        {
+                          id: 'hot',
+                          label: `Горят 4–7д (${leads.filter((l) => l.daysSilent >= 4 && l.daysSilent <= 7).length})`,
+                        },
+                        {
+                          id: 'cold',
+                          label: `Холодные 8+д (${leads.filter((l) => l.daysSilent >= 8).length})`,
+                        },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setSilenceFilter(f.id)}
+                        className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors cursor-pointer ${
+                          silenceFilter === f.id
+                            ? 'bg-emerald-400 text-slate-950'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+
+                    {hasGenerated ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyAllGenerated()}
+                        className="ml-1 inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-blue-700 hover:bg-blue-600 text-white rounded-md cursor-pointer"
+                      >
+                        {copiedAll ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            Все скопированы
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            Копировать все
+                          </>
+                        )}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                          <th className="py-3 px-4">Лид / Сделка</th>
+                          <th className="py-3 px-4 whitespace-nowrap">Канал · Этап</th>
+                          <th className="py-3 px-4 whitespace-nowrap">Тишина</th>
+                          <th className="py-3 px-4">Контекст</th>
+                          <th className="py-3 px-4 min-w-[340px]">Готовое сообщение (Wazzup / TG / MAX)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        {filteredLeads.map((lead) => (
                   <tr key={lead.id} className="align-top">
                     <td className="py-3.5 px-4 font-semibold text-slate-900">
                       <div className="whitespace-nowrap">{lead.name}</div>
@@ -869,9 +972,13 @@ export function BatchCrmView({
                     </td>
                   </tr>
                 ))}
-              </tbody>
-            </table>
-          </div>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
     </div>

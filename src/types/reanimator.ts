@@ -50,6 +50,10 @@ export interface DiagnosisResult {
   verdict: string;
   chanceLevel: ChanceLevel;
   chanceNote: string;
+  recommendedScenarioId?: ScenarioId;
+  recommendedReason?: string;
+  managerMistakeQuote?: string;
+  extractedDealBudgetRub?: number;
 }
 
 export interface AnalysisResult {
@@ -272,6 +276,7 @@ export interface LearnedKnowledgeSummary {
   winningPhrases: string[];
   objections: string[];
   antiPatterns: string[];
+  winningPatternNote?: string;
 }
 
 export interface LearnMaterialRequest {
